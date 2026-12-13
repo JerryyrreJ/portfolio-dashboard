@@ -12,10 +12,10 @@
     },
     "header": {
       "portfolioFallback": "投资组合",
-      "realTime": "实时",
       "apiLimitReached": "API 已达上限",
       "addTrade": "添加交易",
-      "search": "搜索"
+      "search": "搜索",
+      "refresh": "刷新报价"
     },
     "pendingDividends": {
       "title": "待确认股息",
@@ -31,40 +31,45 @@
       "accountHint": "交易会同步到你的账号。"
     },
     "summary": {
-      "portfolioValue": "组合市值",
+      "currency": "报表币种",
+      "native": "按原币分开核算，不做汇率折算",
+      "records": "{count} 笔记录 · {start} 至 {end}",
+      "holdingsValue": "持仓市值",
+      "noCash": "按可用报价估值，不含现金余额",
+      "totalGain": "累计盈亏",
+      "allTrades": "全部记录",
       "unrealizedPnL": "未实现盈亏",
       "realizedPnL": "已实现盈亏",
       "dividendsCollected": "已收股息",
-      "assets": "资产数",
-      "openPositions": "当前持仓",
-      "closedPositions": "已平仓仓位",
-      "cashFlow": "已再投资或提取的现金",
-      "totalReturnWithDividends": "总回报（含股息）"
+      "fees": "已计入手续费",
+      "method": "累计盈亏为以上三项之和。买入手续费计入成本，卖出手续费从收入中扣除。切换图表区间不改变累计金额。",
+      "missingPrices": "{tickers} 缺少报价。暂不显示持仓总市值和累计盈亏，已实现盈亏及股息仍可查看。",
+      "review": "请先核对以下交易，暂不汇总该币种",
+      "currencyIssue": "币种暂不支持，或交易和报价币种不一致。请核对交易币种。",
+      "oversoldIssue": "卖出数量超过当时持仓，请核对期初买入及交易日期。",
+      "invalidIssue": "请核对日期、单价、数量及费用。"
     },
     "chart": {
-      "performanceHistory": "表现历史",
-      "value": "市值",
-      "returnPercent": "回报",
-      "today": "今天",
-      "all": "全部",
-      "loading": "正在加载图表...",
-      "totalReturnSuffix": "总回报",
-      "returnSince": "自 {date} 以来的回报",
-      "returnOver": "{range} 区间回报",
-      "totalPortfolioValue": "投资组合总价值",
-      "showingSince": "显示自 {date} 起的数据"
+      "history": "历史收盘走势",
+      "value": "持仓市值",
+      "priceReturn": "价格回报",
+      "all": "最长",
+      "loading": "正在读取收盘价…",
+      "error": "未能读取历史收盘价。",
+      "notEnough": "至少需要两天完整报价才能显示走势。",
+      "valueMethod": "买卖会改变持仓市值。卖出后曲线下降，不代表这笔交易亏损。图表使用最近一年内可用的收盘价。",
+      "priceMethod": "按前期持仓市值加权，逐日复合价格变动，不另计现金股息和手续费。休市日沿用最近收盘价。"
     },
     "holdings": {
-      "title": "持仓明细",
-      "sortedByMarket": "按市场排序",
+      "title": "当前持仓",
+      "breakdown": "盈亏明细",
+      "includesClosed": "含已清仓标的",
       "asset": "资产",
       "marketPrice": "市场价格",
-      "position": "持仓",
+      "position": "持股数",
       "value": "市值",
-      "return": "回报",
-      "shares": "股",
-      "marketValue": "市场价值",
-      "sincePurchase": "买入至今",
+      "amount": "金额",
+      "noPosition": "无持仓",
       "total": "合计"
     }
   },

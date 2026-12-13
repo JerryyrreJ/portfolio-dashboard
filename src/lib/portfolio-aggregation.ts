@@ -1,8 +1,11 @@
+import { normalizeSupportedCurrency } from '@/lib/currency';
+
 export type CostBasisMethod = 'FIFO' | 'AVCO';
 
 export interface AggregationAsset {
   ticker: string;
   name: string;
+  currency: string;
   market?: string | null;
   logo?: string | null;
   lastPrice?: number | null;
@@ -15,59 +18,52 @@ export interface AggregationTransaction {
   quantity: number;
   price: number;
   fee: number;
+  currency: string;
   asset: AggregationAsset;
 }
 
-export interface AggregatedHolding {
+export type Position = {
   ticker: string;
   name: string;
   market: string;
-  price: number;
-  qty: number;
-  value: number;
-  totalCost: number;
-  capGain: number;
-  return: number;
-  dividendIncome: number;
   logo?: string | null;
-}
-
-export interface AggregatedHoldingsGroup {
-  market: string;
-  holdings: AggregatedHolding[];
-}
-
-export interface AggregatedSummary {
-  totalValue: number;
-  totalCapGain: number;
-  totalCapGainPercentage: number;
-  totalRealizedGain: number;
-  totalDividendIncome: number;
-}
-
-export interface AggregatedPortfolioDashboard {
-  holdings: AggregatedHoldingsGroup[];
-  summary: AggregatedSummary;
-}
-
-type HoldingLot = {
   qty: number;
-  unitCost: number;
-};
-
-type HoldingAccumulator = {
-  asset: AggregationAsset;
-  qty: number;
-  cost: number;
+  totalCost: number;
   realizedGain: number;
   dividendIncome: number;
-  lots: HoldingLot[];
-  lastSeenPrice: number;
+  fees: number;
+  price: number | null;
+  value: number | null;
+  capGain: number | null;
+  return: number | null;
+  totalGain: number | null;
 };
 
-function getAccumulatorKey(portfolioId: string, ticker: string) {
-  return `${portfolioId}::${ticker}`;
-}
+export type ReportIssue = {
+  ticker: string;
+  reason: 'currency' | 'oversold' | 'invalid';
+};
+
+export type CurrencyReport = {
+  currency: string;
+  start: string;
+  through: string;
+  count: number;
+  methods: CostBasisMethod[];
+  issues: ReportIssue[];
+  // Includes closed positions and stand-alone dividends.
+  positions: Position[];
+  summary: ReturnType<typeof summarize>;
+};
+
+type Options = {
+  livePrices?: Record<string, number>;
+  getCostBasisMethodForPortfolio?: (portfolioId: string) => CostBasisMethod;
+};
+
+type Basis = Pick<Position, 'qty' | 'totalCost' | 'realizedGain' | 'dividendIncome' | 'fees'>;
+type Lot = { qty: number; unitCost: number };
+type Balance = Basis & { asset: AggregationAsset; lots: Lot[] };
 
 export function parseCostBasisMethod(preferences?: string | null): CostBasisMethod {
   if (!preferences) return 'FIFO';
@@ -80,160 +76,195 @@ export function parseCostBasisMethod(preferences?: string | null): CostBasisMeth
   }
 }
 
-export function deriveAggregatedPortfolioDashboard(
+// A legacy KRW record can be reported in won without enabling new imports or
+// adding a speculative rate to the app-wide exchange-rate table.
+export function reportCurrency(code: string) {
+  return code?.trim().toUpperCase() === 'KRW' ? 'KRW' : normalizeSupportedCurrency(code);
+}
+
+function zeroBasis(): Basis {
+  return { qty: 0, totalCost: 0, realizedGain: 0, dividendIncome: 0, fees: 0 };
+}
+
+function hasPrice(price: number | null | undefined): price is number {
+  return price != null && Number.isFinite(price) && price > 0;
+}
+
+// A sale releases cost from the same portfolio only. Never price unowned shares at zero.
+function sell(balance: Balance, tx: AggregationTransaction, method: CostBasisMethod) {
+  const tolerance = Number.EPSILON * 16 * Math.max(balance.qty, tx.quantity);
+  if (tx.quantity > balance.qty + tolerance) return false;
+  const closes = Math.abs(balance.qty - tx.quantity) <= tolerance;
+  let released = balance.totalCost;
+  if (closes) {
+    balance.lots = [];
+  } else if (method === 'AVCO') {
+    released = balance.totalCost * (tx.quantity / balance.qty);
+  } else {
+    released = 0;
+    let remaining = tx.quantity;
+    while (remaining > 0 && balance.lots.length) {
+      const lot = balance.lots[0];
+      const consumed = Math.min(remaining, lot.qty);
+      released += consumed * lot.unitCost;
+      lot.qty -= consumed;
+      remaining -= consumed;
+      if (lot.qty <= 0) balance.lots.shift();
+    }
+  }
+  balance.qty = closes ? 0 : balance.qty - tx.quantity;
+  balance.totalCost = closes ? 0 : balance.totalCost - released;
+  balance.realizedGain += tx.price * tx.quantity - tx.fee - released;
+  return true;
+}
+
+function mark(position: Omit<Position, 'value' | 'capGain' | 'return' | 'totalGain'>): Position {
+  const { qty, price, totalCost, realizedGain, dividendIncome } = position;
+  const value = qty === 0 ? 0 : price == null ? null : price * qty;
+  const capGain = value == null ? null : value - totalCost;
+  return {
+    ...position,
+    value,
+    capGain,
+    return: capGain != null && totalCost > 0 ? (capGain / totalCost) * 100 : null,
+    totalGain: capGain == null ? null : capGain + realizedGain + dividendIncome,
+  };
+}
+
+function summarize(positions: Position[], issues: ReportIssue[]) {
+  const sum = (key: keyof Basis) => positions.reduce((n, p) => n + p[key], 0);
+  const valid = issues.length === 0;
+  const priced = valid && positions.every(p => p.value != null);
+  const cost = sum('totalCost');
+  const totalValue = priced ? positions.reduce((n, p) => n + (p.value ?? 0), 0) : null;
+  const totalCapGain = totalValue == null ? null : totalValue - cost;
+  const totalRealizedGain = valid ? sum('realizedGain') : null;
+  const totalDividendIncome = valid ? sum('dividendIncome') : null;
+  return {
+    totalValue, totalCapGain, totalRealizedGain, totalDividendIncome,
+    totalFees: valid ? sum('fees') : null,
+    totalCapGainPercentage: totalCapGain != null && cost > 0 ? totalCapGain / cost * 100 : null,
+    totalGain: totalCapGain == null || totalRealizedGain == null || totalDividendIncome == null
+      ? null : totalCapGain + totalRealizedGain + totalDividendIncome,
+  };
+}
+
+// Re-apply quotes to the latest server snapshot, not the one that started the request.
+// A missing quote is not a zero valuation or a reason to substitute an execution price.
+export function applyDashboardPrices(report: CurrencyReport, prices: Record<string, number>): CurrencyReport {
+  const positions = report.positions.map(p => {
+    const price = prices[p.ticker];
+    return p.qty > 0 && hasPrice(price) ? mark({ ...p, price }) : p;
+  });
+  return { ...report, positions, summary: summarize(positions, report.issues) };
+}
+
+function buildReport(
+  currency: string,
   transactions: AggregationTransaction[],
-  options?: {
-    livePrices?: Record<string, number>;
-    getCostBasisMethodForPortfolio?: (portfolioId: string) => CostBasisMethod;
-  },
-): AggregatedPortfolioDashboard {
-  const livePrices = options?.livePrices ?? {};
-  const getCostBasisMethodForPortfolio = options?.getCostBasisMethodForPortfolio
-    ?? (() => 'FIFO' as const);
-
-  const byPortfolioTicker = new Map<string, HoldingAccumulator>();
-  const sortedTransactions = [...transactions].sort(
-    (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime(),
-  );
-
-  for (const transaction of sortedTransactions) {
-    const ticker = transaction.asset.ticker;
-    const key = getAccumulatorKey(transaction.portfolioId, ticker);
-
-    if (!byPortfolioTicker.has(key)) {
-      byPortfolioTicker.set(key, {
-        asset: transaction.asset,
-        qty: 0,
-        cost: 0,
-        realizedGain: 0,
-        dividendIncome: 0,
-        lots: [],
-        lastSeenPrice: transaction.asset.lastPrice ?? transaction.price,
-      });
+  tradeCurrencies: Map<string, Set<string>>,
+  options: Options,
+): CurrencyReport {
+  const balances = new Map<string, Balance>();
+  const methods = new Set<CostBasisMethod>();
+  const problems = new Map<string, ReportIssue>();
+  let start = '';
+  let through = '';
+  for (const tx of transactions) {
+    const { portfolioId, asset, fee, quantity, price } = tx;
+    const ticker = asset.ticker;
+    const key = JSON.stringify([portfolioId, ticker]);
+    const invalid = (reason: ReportIssue['reason']) => {
+      if (!problems.has(ticker)) problems.set(ticker, { ticker, reason });
+    };
+    const date = new Date(tx.date);
+    if (!Number.isFinite(date.getTime()) || !Number.isFinite(quantity) || quantity <= 0
+      || !hasPrice(price) || !Number.isFinite(fee) || fee < 0 || !Number.isFinite(quantity * price)
+      || !['BUY', 'SELL', 'DIVIDEND'].includes(tx.type)) {
+      invalid('invalid');
+      continue;
     }
+    const day = date.toISOString().slice(0, 10);
+    if (!start || day < start) start = day;
+    if (day > through) through = day;
 
-    const current = byPortfolioTicker.get(key);
-    if (!current) continue;
-
-    const costBasisMethod = getCostBasisMethodForPortfolio(transaction.portfolioId);
-
-    if (transaction.type === 'BUY') {
-      const qty = Number(transaction.quantity);
-      if (qty <= 0) continue;
-
-      const unitCost = Number(transaction.price) + Number(transaction.fee) / qty;
-      current.qty += qty;
-      current.cost += qty * unitCost;
-      current.lastSeenPrice = transaction.asset.lastPrice ?? transaction.price;
-
-      if (costBasisMethod === 'FIFO') {
-        current.lots.push({ qty, unitCost });
-      }
-    } else if (transaction.type === 'SELL') {
-      const sellQty = Number(transaction.quantity);
-      const sellPrice = Number(transaction.price);
-      const sellFee = Number(transaction.fee);
-
-      if (costBasisMethod === 'FIFO') {
-        let remaining = sellQty;
-        let costOfSold = 0;
-
-        while (remaining > 0 && current.lots.length > 0) {
-          const lot = current.lots[0];
-          const consumed = Math.min(remaining, lot.qty);
-          costOfSold += consumed * lot.unitCost;
-          lot.qty -= consumed;
-          remaining -= consumed;
-
-          if (lot.qty <= 0) {
-            current.lots.shift();
-          }
-        }
-
-        current.realizedGain += (sellPrice * sellQty - sellFee) - costOfSold;
-        current.qty -= sellQty;
-        current.cost = current.lots.reduce((sum, lot) => sum + lot.qty * lot.unitCost, 0);
-      } else {
-        const avgCost = current.qty > 0 ? current.cost / current.qty : 0;
-        current.realizedGain += (sellPrice - avgCost) * sellQty - sellFee;
-        current.qty -= sellQty;
-        current.cost -= avgCost * sellQty;
-      }
-
-      if (current.qty <= 0) {
-        current.qty = 0;
-        current.cost = 0;
-        current.lots = [];
-      }
-
-      current.lastSeenPrice = transaction.asset.lastPrice ?? transaction.price;
-    } else if (transaction.type === 'DIVIDEND') {
-      current.dividendIncome += Number(transaction.price) * Number(transaction.quantity);
-      current.lastSeenPrice = transaction.asset.lastPrice ?? current.lastSeenPrice;
+    // Income belongs to its payout currency. A cross-currency buy/sell or a quote in
+    // another unit needs actual FX evidence; the display preference is not that rate.
+    if (!reportCurrency(currency) || (tx.type !== 'DIVIDEND'
+      && (reportCurrency(asset.currency) !== currency || (tradeCurrencies.get(key)?.size ?? 0) > 1))) {
+      invalid('currency');
+      continue;
     }
-  }
-
-  let totalRealizedGain = 0;
-  let totalDividendIncome = 0;
-  const mergedHoldingsByTicker = new Map<string, AggregatedHolding>();
-
-  for (const accumulator of byPortfolioTicker.values()) {
-    totalRealizedGain += accumulator.realizedGain;
-    totalDividendIncome += accumulator.dividendIncome;
-
-    if (accumulator.qty <= 0) {
+    const balance: Balance = balances.get(key) ?? { asset, ...zeroBasis(), lots: [] };
+    balances.set(key, balance);
+    balance.fees += fee;
+    if (tx.type === 'DIVIDEND') {
+      balance.dividendIncome += price * quantity - fee;
       continue;
     }
 
-    const currentPrice = livePrices[accumulator.asset.ticker]
-      ?? accumulator.asset.lastPrice
-      ?? accumulator.lastSeenPrice
-      ?? 0;
-
-    const existing = mergedHoldingsByTicker.get(accumulator.asset.ticker);
-    if (!existing) {
-      mergedHoldingsByTicker.set(accumulator.asset.ticker, {
-        ticker: accumulator.asset.ticker,
-        name: accumulator.asset.name,
-        market: accumulator.asset.market || 'US',
-        price: currentPrice,
-        qty: accumulator.qty,
-        value: currentPrice * accumulator.qty,
-        totalCost: accumulator.cost,
-        capGain: currentPrice * accumulator.qty - accumulator.cost,
-        return: accumulator.cost > 0 ? ((currentPrice * accumulator.qty - accumulator.cost) / accumulator.cost) * 100 : 0,
-        dividendIncome: accumulator.dividendIncome,
-        logo: accumulator.asset.logo ?? null,
-      });
-      continue;
+    const method = options.getCostBasisMethodForPortfolio?.(portfolioId) ?? 'FIFO';
+    methods.add(method);
+    balance.asset = asset;
+    if (tx.type === 'BUY') {
+      const cost = price * quantity + fee;
+      balance.qty += quantity;
+      balance.totalCost += cost;
+      if (method === 'FIFO') balance.lots.push({ qty: quantity, unitCost: cost / quantity });
+    } else if (!sell(balance, tx, method)) {
+      invalid('oversold');
     }
-
-    existing.qty += accumulator.qty;
-    existing.totalCost += accumulator.cost;
-    existing.value = currentPrice * existing.qty;
-    existing.capGain = existing.value - existing.totalCost;
-    existing.return = existing.totalCost > 0 ? (existing.capGain / existing.totalCost) * 100 : 0;
-    existing.dividendIncome += accumulator.dividendIncome;
-    existing.price = currentPrice;
   }
 
-  const holdings = Array.from(mergedHoldingsByTicker.values());
-  const totalValue = holdings.reduce((sum, holding) => sum + holding.value, 0);
-  const totalCost = holdings.reduce((sum, holding) => sum + holding.totalCost, 0);
-  const totalCapGain = totalValue - totalCost;
-  const markets = Array.from(new Set(holdings.map((holding) => holding.market)));
+  const merged = new Map<string, Basis & { asset: AggregationAsset }>();
+  for (const balance of balances.values()) {
+    const { asset } = balance;
+    const position = merged.get(asset.ticker) ?? { asset, ...zeroBasis() };
+    if (balance.qty > 0) position.asset = asset;
+    position.qty += balance.qty;
+    position.totalCost += balance.totalCost;
+    position.realizedGain += balance.realizedGain;
+    position.dividendIncome += balance.dividendIncome;
+    position.fees += balance.fees;
+    merged.set(asset.ticker, position);
+  }
+
+  const issues = Array.from(problems.values());
+  // Do not expose partial results as an audited report if the trade history is broken.
+  const positions = issues.length ? [] : Array.from(merged.values(), ({ asset, ...basis }) => {
+    const live = options.livePrices?.[asset.ticker];
+    const quote = hasPrice(live) ? live : asset.lastPrice;
+    return mark({
+      ...basis, ticker: asset.ticker, name: asset.name, market: asset.market || 'US',
+      logo: asset.logo, price: basis.qty > 0 && hasPrice(quote) ? quote : null,
+    });
+  });
 
   return {
-    holdings: markets.map((market) => ({
-      market,
-      holdings: holdings.filter((holding) => holding.market === market),
-    })),
-    summary: {
-      totalValue,
-      totalCapGain,
-      totalCapGainPercentage: totalCost > 0 ? (totalCapGain / totalCost) * 100 : 0,
-      totalRealizedGain,
-      totalDividendIncome,
-    },
+    currency, start, through, count: transactions.length, methods: [...methods], issues, positions,
+    summary: summarize(positions, issues),
   };
+}
+
+export function deriveCurrencyReports(transactions: AggregationTransaction[], options: Options = {}): CurrencyReport[] {
+  const buckets = new Map<string, AggregationTransaction[]>();
+  const tradeCurrencies = new Map<string, Set<string>>();
+  for (const tx of transactions) {
+    const currency = reportCurrency(tx.currency) ?? '???';
+    const rows = buckets.get(currency) ?? [];
+    rows.push(tx);
+    buckets.set(currency, rows);
+    if (tx.type !== 'DIVIDEND') {
+      const key = JSON.stringify([tx.portfolioId, tx.asset.ticker]);
+      const currencies = tradeCurrencies.get(key) ?? new Set<string>();
+      currencies.add(currency);
+      tradeCurrencies.set(key, currencies);
+    }
+  }
+  return Array.from(buckets, ([currency, rows]) => buildReport(
+    currency,
+    rows.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()),
+    tradeCurrencies,
+    options,
+  )).sort((a, b) => a.currency.localeCompare(b.currency));
 }

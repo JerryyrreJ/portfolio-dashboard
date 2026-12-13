@@ -8,7 +8,7 @@ import { useStock } from '@/hooks/useStock';
 import { getCurrencySymbol, USD_RATES } from '@/lib/currency';
 import { submitTransaction } from '@/lib/transactions/client';
 import { listTransactions } from '@/lib/ledger/db';
-import { derivePortfolioDashboard } from '@/lib/ledger/derive';
+import { getOpenQuantities } from '@/lib/ledger/derive';
 import { useRouter } from 'next/navigation';
 import CachedAssetLogo from './CachedAssetLogo';
 import { inferCurrencyFromTicker } from '@/lib/transactions/ticker';
@@ -145,10 +145,7 @@ export default function AddTransactionModal({
     try {
       if (storage === 'local') {
         const transactions = await listTransactions('guest', portfolioId);
-        const derived = derivePortfolioDashboard(transactions, {});
-        setHoldings(derived.holdings.flatMap(group => group.holdings.map(holding => ({
-          ticker: holding.ticker, name: holding.name, quantity: holding.qty,
-        }))));
+        setHoldings(getOpenQuantities(transactions));
         return;
       }
       const response = await fetch(`/api/holdings?portfolioId=${portfolioId}`);

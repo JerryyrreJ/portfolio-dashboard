@@ -1,198 +1,96 @@
-import { getPriceOnOrBefore } from '@/lib/portfolio-chart';
-
-export interface DashboardChartAsset {
-  ticker: string;
-  name: string;
-  market: string;
-  lastPrice: number | null;
-}
-
-export interface DashboardChartTransaction {
-  portfolioId: string;
-  date: Date | string;
-  type: 'BUY' | 'SELL' | 'DIVIDEND';
-  quantity: number;
-  price: number;
-  fee: number;
-  asset: DashboardChartAsset;
-}
+import { getPriceOnOrBefore, type HistoricalPricePoint } from '@/lib/portfolio-chart';
+import type { AggregationTransaction } from '@/lib/portfolio-aggregation';
 
 export interface DashboardChartPoint {
   date: string;
-  Total?: number;
-  Local?: number;
-  Return?: number;
-  SPY?: number | null;
-  QQQ?: number | null;
+  Total: number;
+  Return: number;
+  SPY: number | null;
+  QQQ: number | null;
 }
 
-type HistoricalPoint = {
-  date: string;
-  price: number;
-};
+type Histories = Record<string, HistoricalPricePoint[]>;
 
+function close(histories: Histories, ticker: string, day: string) {
+  const value = getPriceOnOrBefore(histories[ticker], day);
+  return value != null && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+// The series ends at a priced close, never at an invented "Today" point. Each
+// step uses the previous close's quantities; no cash, fees or dividend entries.
+// A market holiday carries the last known price. Never drop a missing position
+// from a total: resume at a new baseline only once every open asset has a quote.
 export function buildDashboardChartData({
-  transactions,
-  priceHistories,
-  indexPriceHistories,
-  livePrices,
-  totalValue,
+  transactions, priceHistories, indexPriceHistories,
 }: {
-  transactions: DashboardChartTransaction[];
-  priceHistories: Record<string, HistoricalPoint[]>;
-  indexPriceHistories: Record<string, HistoricalPoint[]>;
-  livePrices: Map<string, number>;
-  totalValue: number;
-}) {
-  const allDateLabels = Array.from(
-    new Set(Object.values(priceHistories).flatMap((history) => history.map((point) => point.date))),
-  ).sort();
+  transactions: AggregationTransaction[];
+  priceHistories: Histories;
+  indexPriceHistories: Histories;
+}): DashboardChartPoint[] {
+  const trades = transactions.filter(tx => tx.type !== 'DIVIDEND')
+    .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+  if (new Set(trades.map(tx => tx.currency.trim().toUpperCase())).size !== 1) return [];
+  const tickers = [...new Set(trades.map(tx => tx.asset.ticker))];
+  const days = [...new Set(tickers.flatMap(t => (priceHistories[t] ?? []).map(p => p.date)))].sort();
+  const units = new Map<string, number>();
+  const series: DashboardChartPoint[] = [];
+  let next = 0;
+  let factor = 1;
 
-  const sortedTransactions = [...transactions].sort(
-    (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime(),
-  );
-
-  const holdingsAtDate = new Map<string, number>();
-  let txIndex = 0;
-  let cumulativeReturnFactor = 1.0;
-
-  const historicalChartData = allDateLabels.map((dateLabel, index) => {
-    const dayEnd = new Date(`${dateLabel}T23:59:59Z`);
-    const holdingsBeforeTx = new Map(holdingsAtDate);
-
-    while (txIndex < sortedTransactions.length && new Date(sortedTransactions[txIndex].date) <= dayEnd) {
-      const transaction = sortedTransactions[txIndex];
-      const ticker = transaction.asset.ticker;
-      const qty = holdingsAtDate.get(ticker) ?? 0;
-
-      if (transaction.type === 'BUY') holdingsAtDate.set(ticker, qty + transaction.quantity);
-      else if (transaction.type === 'SELL') holdingsAtDate.set(ticker, qty - transaction.quantity);
-
-      txIndex++;
+  for (const day of days) {
+    const previous = series[series.length - 1];
+    let previousBasket = 0;
+    let valid = true;
+    for (const [ticker, qty] of units) {
+      const price = close(priceHistories, ticker, day);
+      if (price == null) valid = false;
+      else previousBasket += qty * price;
     }
-
+    const end = Date.parse(day + 'T23:59:59.999Z');
+    while (next < trades.length && new Date(trades[next].date).getTime() <= end) {
+      const tx = trades[next++];
+      const ticker = tx.asset.ticker;
+      const prior = units.get(ticker) ?? 0;
+      const qty = prior + (tx.type === 'BUY' ? tx.quantity : -tx.quantity);
+      if (qty > Number.EPSILON * 16 * prior) units.set(ticker, qty);
+      else units.delete(ticker);
+    }
     let total = 0;
-    for (const [ticker, qty] of holdingsAtDate) {
-      if (qty <= 0) continue;
-      const dayPrices = priceHistories[ticker];
-      if (!dayPrices) continue;
-      const price = getPriceOnOrBefore(dayPrices, dateLabel);
-      if (price == null) continue;
-      total += qty * price;
+    for (const [ticker, qty] of units) {
+      const price = close(priceHistories, ticker, day);
+      if (price == null) valid = false;
+      else total += qty * price;
     }
-
-    if (index > 0) {
-      const prevLabel = allDateLabels[index - 1];
-      let dailyFactor = 0;
-      let weightSum = 0;
-
-      for (const [ticker, qty] of holdingsBeforeTx) {
-        if (qty <= 0) continue;
-        const dayPrices = priceHistories[ticker];
-        if (!dayPrices) continue;
-        const todayPrice = getPriceOnOrBefore(dayPrices, dateLabel);
-        const prevPrice = getPriceOnOrBefore(dayPrices, prevLabel);
-        if (todayPrice == null || prevPrice == null || prevPrice === 0) continue;
-        const weight = qty * prevPrice;
-        dailyFactor += (todayPrice / prevPrice) * weight;
-        weightSum += weight;
-      }
-
-      if (weightSum > 0) {
-        cumulativeReturnFactor *= dailyFactor / weightSum;
-      }
+    if (!valid) {
+      series.length = 0;
+      factor = 1;
+      continue;
     }
-
-    return {
-      date: dateLabel,
-      Total: Math.round(total * 100) / 100,
-      Return: Math.round((cumulativeReturnFactor - 1) * 10000) / 100,
-    };
-  }).filter((point) => point.Total > 0);
-
-  const indexTickers = ['SPY', 'QQQ'] as const;
-  const indexReturnsByDate = new Map<string, { SPY: number | null; QQQ: number | null }>();
-  const firstChartLabel = historicalChartData[0]?.date;
-  const indexBaselinePrices: Record<string, number | null> = { SPY: null, QQQ: null };
-
-  if (firstChartLabel) {
-    for (const ticker of indexTickers) {
-      const prices = indexPriceHistories[ticker];
-      if (!prices || prices.length === 0) continue;
-      const baseline = getPriceOnOrBefore(prices, firstChartLabel) ?? prices[0]?.price ?? null;
-      if (baseline != null && baseline > 0) {
-        indexBaselinePrices[ticker] = baseline;
-      }
-    }
+    if (!previous && total === 0) continue;
+    if (previous && previous.Total > 0) factor *= previousBasket / previous.Total;
+    // Store raw benchmark closes until the UI selects a common date window.
+    series.push({
+      date: day, Total: total, Return: (factor - 1) * 100,
+      SPY: close(indexPriceHistories, 'SPY', day),
+      QQQ: close(indexPriceHistories, 'QQQ', day),
+    });
   }
+  return rebaseChart(series, true);
+}
 
-  for (const point of historicalChartData) {
-    const pointReturns: { SPY: number | null; QQQ: number | null } = { SPY: null, QQQ: null };
-
-    for (const ticker of indexTickers) {
-      const baseline = indexBaselinePrices[ticker];
-      const prices = indexPriceHistories[ticker];
-      if (baseline == null || !prices || prices.length === 0) continue;
-
-      const todayPrice = getPriceOnOrBefore(prices, point.date);
-      if (todayPrice == null || todayPrice <= 0) continue;
-
-      pointReturns[ticker] = Math.round((todayPrice / baseline - 1) * 10000) / 100;
-    }
-
-    indexReturnsByDate.set(point.date, pointReturns);
-  }
-
-  const historicalChartDataWithIndex = historicalChartData.map((point) => {
-    const pointReturns = indexReturnsByDate.get(point.date);
-    return {
-      ...point,
-      SPY: pointReturns?.SPY ?? null,
-      QQQ: pointReturns?.QQQ ?? null,
-    };
-  });
-
-  const lastHistorical = historicalChartDataWithIndex[historicalChartDataWithIndex.length - 1];
-  let todayReturnFactor = cumulativeReturnFactor;
-
-  if (lastHistorical) {
-    const lastLabel = lastHistorical.date;
-    let dailyFactor = 0;
-    let weightSum = 0;
-
-    for (const [ticker, qty] of holdingsAtDate) {
-      if (qty <= 0) continue;
-      const dayPrices = priceHistories[ticker];
-      if (!dayPrices) continue;
-      const prevPrice = getPriceOnOrBefore(dayPrices, lastLabel);
-      const livePrice = livePrices.get(ticker);
-      if (prevPrice == null || livePrice == null || prevPrice === 0) continue;
-      const weight = qty * prevPrice;
-      dailyFactor += (livePrice / prevPrice) * weight;
-      weightSum += weight;
-    }
-
-    if (weightSum > 0) {
-      todayReturnFactor *= dailyFactor / weightSum;
-    }
-  }
-
-  const todayIndexReturns: Record<string, number | null> = { SPY: null, QQQ: null };
-  for (const ticker of indexTickers) {
-    const lastValue = historicalChartDataWithIndex[historicalChartDataWithIndex.length - 1]?.[ticker] ?? null;
-    if (lastValue != null) {
-      todayIndexReturns[ticker] = lastValue;
-    }
-  }
-
-  return [
-    ...historicalChartDataWithIndex,
-    {
-      date: 'Today',
-      Total: Math.round(totalValue * 100) / 100,
-      Return: Math.round((todayReturnFactor - 1) * 10000) / 100,
-      SPY: todayIndexReturns.SPY,
-      QQQ: todayIndexReturns.QQQ,
-    },
-  ] satisfies DashboardChartPoint[];
+// A later first benchmark quote cannot stand in for the start of the window.
+export function rebaseChart(series: DashboardChartPoint[], rawBenchmarks = false): DashboardChartPoint[] {
+  if (series.length === 0) return [];
+  const first = series[0];
+  const change = (value: number | null, base: number | null) => {
+    if (value == null || base == null) return null;
+    const offset = rawBenchmarks ? 0 : 100;
+    return base + offset > 0 ? ((value + offset) / (base + offset) - 1) * 100 : null;
+  };
+  return series.map(point => ({
+    ...point,
+    Return: ((100 + point.Return) / (100 + first.Return) - 1) * 100,
+    SPY: change(point.SPY, first.SPY),
+    QQQ: change(point.QQQ, first.QQQ),
+  }));
 }

@@ -4,7 +4,7 @@ import prisma, { withRetry } from '@/lib/prisma';
 import { getUserWithOptions } from '@/lib/supabase-server';
 import { getDashboardChartData } from '@/lib/dashboard-chart-server';
 import { resolvePortfolioSelection } from '@/lib/portfolio-selection';
-import { deriveAggregatedPortfolioDashboard, parseCostBasisMethod } from '@/lib/portfolio-aggregation';
+import { deriveCurrencyReports, reportCurrency } from '@/lib/portfolio-aggregation';
 
 export async function GET(request: Request) {
   const perf = createServerProfiler('api/dashboard/chart');
@@ -23,7 +23,6 @@ export async function GET(request: Request) {
       select: {
         id: true,
         name: true,
-        preferences: true,
       },
     }), 2, 300));
 
@@ -46,51 +45,38 @@ export async function GET(request: Request) {
         quantity: true,
         price: true,
         fee: true,
+        currency: true,
         asset: {
           select: {
             ticker: true,
             name: true,
             market: true,
-            logo: true,
-            lastPrice: true,
+            currency: true,
           },
         },
       },
-      orderBy: { date: 'asc' },
+      orderBy: [{ date: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
     }), 2, 300));
 
-    const costBasisByPortfolio = new Map(
-      portfolios.map((portfolio) => [portfolio.id, parseCostBasisMethod(portfolio.preferences)]),
-    );
-
-    const derivedDashboard = deriveAggregatedPortfolioDashboard(
-      summaryTransactions.map((transaction) => ({
-        portfolioId: transaction.portfolioId,
-        date: transaction.date,
-        type: transaction.type as 'BUY' | 'SELL' | 'DIVIDEND',
-        quantity: transaction.quantity,
-        price: transaction.price,
-        fee: transaction.fee,
-        asset: {
-          ticker: transaction.asset.ticker,
-          name: transaction.asset.name,
-          market: transaction.asset.market,
-          logo: transaction.asset.logo,
-          lastPrice: transaction.asset.lastPrice,
-        },
-      })),
-      {
-        getCostBasisMethodForPortfolio: (portfolioId) => costBasisByPortfolio.get(portfolioId) ?? 'FIFO',
-      },
-    );
-
+    // Validate the whole selection BEFORE filtering: a sale in another currency
+    // must not make the buy look like an untouched position in this chart.
+    const transactions = summaryTransactions.map(({ type, ...tx }) => ({
+      ...tx, type: type as 'BUY' | 'SELL' | 'DIVIDEND',
+    }));
+    const reports = deriveCurrencyReports(transactions);
+    const requested = url.searchParams.get('currency');
+    const currency = requested == null && reports.length === 1
+      ? reports[0].currency : reportCurrency(requested ?? '');
+    const report = reports.find(r => r.currency === currency);
+    if (!currency || !report || report.issues.length) {
+      return NextResponse.json({ chartData: [] });
+    }
     const chartData = await getDashboardChartData({
       selectedPortfolioIds: selection.portfolioIds,
-      totalValue: derivedDashboard.summary.totalValue,
-      transactions: summaryTransactions,
+      transactions: transactions.filter(tx => tx.type !== 'DIVIDEND' && reportCurrency(tx.currency) === currency),
     }, perf);
     perf.flush(`user=${user.id} chart=${chartData.length}`);
-    return NextResponse.json({ chartData });
+    return NextResponse.json({ currency, chartData });
   } catch (error) {
     console.error('Failed to load dashboard chart data:', error);
     perf.flush('error');

@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { act, cleanup, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { deriveCurrencyReports, type AggregationTransaction } from '@/lib/portfolio-aggregation';
 import type { User } from '@supabase/supabase-js';
 const mock = vi.hoisted(() => ({ refresh: vi.fn(), ledger: vi.fn() }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: mock.refresh, push: vi.fn() }) }));
@@ -21,22 +22,25 @@ vi.mock('@/app/components/PendingNavLink', () => ({ default: ({ children }: { ch
 vi.mock('recharts', () => Object.fromEntries(['AreaChart', 'Area', 'Line', 'XAxis', 'YAxis', 'CartesianGrid', 'Tooltip', 'ResponsiveContainer', 'ReferenceLine', 'Legend'].map(key => [key, () => null])));
 import Dashboard from '@/app/DashboardClient';
 import Transactions from '@/app/transactions/TransactionsClient';
-const summary = { totalValue: 100, totalCapGain: 0, totalCapGainPercentage: 0, totalRealizedGain: 0, totalDividendIncome: 0 };
-const holding = (ticker: string) => ({ market: 'US', holdings: [{ ticker, name: ticker, price: 100, qty: 1, value: 100, totalCost: 100, capGain: 0, return: 0, market: 'US' }] });
-const dashboardProps = { portfolioId: 'p', portfolioName: 'Cloud', portfolios: [{ id: 'p', name: 'Cloud' }], holdingsData: [holding('CLOUD')], chartData: [], summary };
+const trade = (ticker: string, currency = 'USD'): AggregationTransaction => ({
+  portfolioId: 'p', date: '2026-01-01', type: 'BUY', quantity: 1, price: 100, fee: 0, currency,
+  asset: { ticker, name: ticker, currency, market: 'US', lastPrice: 100 },
+});
+const report = (ticker: string) => deriveCurrencyReports([trade(ticker)]);
+const dashboardProps = { portfolioId: 'p', portfolioName: 'Cloud', portfolios: [{ id: 'p', name: 'Cloud' }], reports: report('CLOUD') };
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 it('logged-in Dashboard ignores a populated stale local ledger, including after deletion of the last cloud holding', () => {
   mock.ledger.mockReturnValue({ activePortfolioId: 'old', portfolios: [{ id: 'old', name: 'STALE' }], ready: true,
-    transactions: [{ id: 'old' }], holdings: [holding('STALE')], summary, hasPendingSync: false });
+    transactions: [{ id: 'old' }], reports: report('STALE'), hasPendingSync: false });
   const props = { ...dashboardProps, user: { id: 'user' } as User };
   const html = renderToStaticMarkup(React.createElement(Dashboard, props));
   expect(html).toContain('CLOUD'); expect(html).not.toContain('STALE');
-  const empty = renderToStaticMarkup(React.createElement(Dashboard, { ...props, holdingsData: [] }));
+  const empty = renderToStaticMarkup(React.createElement(Dashboard, { ...props, reports: [] }));
   expect(empty).not.toContain('STALE'); expect(empty).not.toContain('CLOUD');
 });
 it('guest Dashboard continues to display its local holdings', () => {
   mock.ledger.mockReturnValue({ activePortfolioId: 'local', portfolios: [], ready: true,
-    transactions: [], holdings: [holding('LOCAL')], summary, hasPendingSync: false });
+    transactions: [], reports: report('LOCAL'), hasPendingSync: false });
   const html = renderToStaticMarkup(React.createElement(Dashboard, { ...dashboardProps, user: null }));
   expect(html).toContain('LOCAL'); expect(html).not.toContain('CLOUD');
 });
@@ -59,9 +63,53 @@ it('does not refetch quotes when recalculating guest holdings after a quote arri
   const fetchMock = vi.fn().mockResolvedValue({ ok: true, headers: new Headers(), json: async () => ({ LOCAL: 110 }) });
   vi.stubGlobal('fetch', fetchMock);
   mock.ledger.mockImplementation(() => ({ activePortfolioId: 'local', portfolios: [], ready: true,
-    transactions: [], holdings: [holding('LOCAL')], summary, hasPendingSync: false }));
+    transactions: [], reports: report('LOCAL'), hasPendingSync: false }));
   render(React.createElement(Dashboard, { ...dashboardProps, user: null }));
   await act(async () => { await vi.advanceTimersByTimeAsync(500); });
   await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
   expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
+it('distinguishes a liquidated portfolio from an empty ledger and never prints a fake rate', () => {
+  const buy = trade('EXIT');
+  const reports = deriveCurrencyReports([
+    buy, { ...buy, type: 'SELL', price: 118, fee: 1 }, { ...buy, type: 'DIVIDEND', price: 9 },
+  ]);
+  const html = renderToStaticMarkup(React.createElement(Dashboard, {
+    ...dashboardProps, user: { id: 'user' } as User, reports,
+  }));
+  expect(html).toContain('+$26.00');
+  expect(html).toContain('EXIT');
+  expect(html).not.toContain('empty.title');
+  expect(html).not.toContain('0.00%');
+});
+
+it('changes the actual holdings, total and breakdown when switching currencies', () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }));
+  const reports = deriveCurrencyReports([trade('FIRST'), trade('OTHER', 'HKD'),
+    { ...trade('CLOSED', 'HKD'), type: 'DIVIDEND', price: 17 }]);
+  mock.ledger.mockReturnValue({ activePortfolioId: 'local', portfolios: [], reports, ready: true });
+  const view = render(React.createElement(Dashboard, { ...dashboardProps, user: null }));
+  expect(view.container.textContent).toContain('FIRST');
+  expect(view.container.textContent).not.toContain('OTHER');
+  fireEvent.click(view.getByRole('button', { name: 'HKD' }));
+  expect(view.container.textContent).toContain('OTHER');
+  expect(view.container.textContent).not.toContain('FIRST');
+  expect(view.container.textContent).toContain('+HK$17.00');
+  expect(view.container.textContent).not.toContain('CLOSED');
+  fireEvent.click(view.getByRole('button', { name: 'holdings.breakdown' }));
+  expect(view.container.textContent).toContain('CLOSED');
+});
+
+it('names missing quotes and rejects a broken ledger rather than hiding it as empty', () => {
+  const noQuote = trade('NOQUOTE');
+  noQuote.asset.lastPrice = null;
+  const renderRows = (rows: AggregationTransaction[]) => renderToStaticMarkup(React.createElement(Dashboard, {
+    ...dashboardProps, user: { id: 'u' } as User, reports: deriveCurrencyReports(rows),
+  }));
+  expect(renderRows([noQuote])).toContain('summary.missingPrices');
+  const invalid = renderRows([{ ...trade('OVER'), type: 'SELL' }]);
+  expect(invalid).toContain('summary.oversoldIssue');
+  expect(invalid).not.toContain('empty.title');
+  expect(invalid).not.toContain('$100');
 });

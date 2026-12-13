@@ -1,4 +1,4 @@
-import type { Prisma } from '@prisma/client';
+import type { AggregationTransaction } from '@/lib/portfolio-aggregation';
 import prisma, { withRetry } from '@/lib/prisma';
 import { buildDashboardChartData } from '@/lib/dashboard-chart';
 import { createServerProfiler } from '@/lib/perf';
@@ -20,58 +20,20 @@ function isIndexPriceHistoryUnavailable(error: unknown) {
   return code === 'P2021' || message.includes('IndexPriceHistory');
 }
 
-const chartTransactionSelect = {
-  portfolioId: true,
-  type: true,
-  date: true,
-  quantity: true,
-  price: true,
-  fee: true,
-  asset: {
-    select: {
-      ticker: true,
-      name: true,
-      market: true,
-      lastPrice: true,
-    },
-  },
-} satisfies Prisma.TransactionSelect;
-
-type ChartTransactionRecord = Prisma.TransactionGetPayload<{
-  select: typeof chartTransactionSelect;
-}>;
-
 export async function getDashboardChartData(
   options: {
     selectedPortfolioIds: string[];
-    totalValue: number;
-    transactions?: ChartTransactionRecord[];
+    transactions: AggregationTransaction[];
   },
   perf = createServerProfiler('dashboard/chart-data', `pids=${options.selectedPortfolioIds.join(',')}`),
 ) {
-  const { selectedPortfolioIds, totalValue } = options;
-  if (selectedPortfolioIds.length === 0) {
-    perf.flush('empty-selection');
-    return [];
-  }
-
-  const transactions = options.transactions ?? await perf.time('transaction.findManyForChart', () => withRetry(() => prisma.transaction.findMany({
-      where: { portfolioId: { in: selectedPortfolioIds } },
-      select: chartTransactionSelect,
-      orderBy: { date: 'asc' },
-    }), 2, 300));
-
+  const { transactions } = options;
   if (transactions.length === 0) {
     perf.flush('tx=0');
     return [];
   }
 
   const tickers = Array.from(new Set(transactions.map((transaction) => transaction.asset.ticker)));
-  const livePrices = new Map<string, number>();
-  for (const transaction of transactions) {
-    livePrices.set(transaction.asset.ticker, transaction.asset.lastPrice ?? transaction.price);
-  }
-
   const oneYearAgo = new Date();
   oneYearAgo.setFullYear(oneYearAgo.getFullYear() - 1);
 
@@ -124,27 +86,7 @@ export async function getDashboardChartData(
     }
   }
 
-  const chartData = buildDashboardChartData({
-    transactions: transactions.map((transaction) => ({
-      portfolioId: transaction.portfolioId,
-      date: transaction.date,
-      type: transaction.type as 'BUY' | 'SELL' | 'DIVIDEND',
-      quantity: transaction.quantity,
-      price: transaction.price,
-      fee: transaction.fee,
-      asset: {
-        ticker: transaction.asset.ticker,
-        name: transaction.asset.name,
-        market: transaction.asset.market,
-        lastPrice: transaction.asset.lastPrice,
-      },
-    })),
-    priceHistories,
-    indexPriceHistories,
-    livePrices,
-    totalValue,
-  });
-
+  const chartData = buildDashboardChartData({ transactions, priceHistories, indexPriceHistories });
   perf.flush(`tx=${transactions.length} chart=${chartData.length}`);
   return chartData;
 }

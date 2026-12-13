@@ -10,7 +10,7 @@ import prisma, { withRetry } from '@/lib/prisma'
 import { createServerProfiler } from '@/lib/perf'
 import { absoluteUrl, siteConfig } from '@/lib/site'
 import {
-  deriveAggregatedPortfolioDashboard,
+  deriveCurrencyReports,
   parseCostBasisMethod,
 } from '@/lib/portfolio-aggregation'
 import {
@@ -47,12 +47,14 @@ const dashboardTransactionSelect = Prisma.validator<Prisma.TransactionDefaultArg
     quantity: true,
     price: true,
     fee: true,
+    currency: true,
     asset: {
       select: {
         id: true,
         ticker: true,
         name: true,
         market: true,
+        currency: true,
         logo: true,
         lastPrice: true,
         historyLastUpdated: true,
@@ -224,9 +226,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ p
       selectionMode: 'single',
       selectionCanWrite: true,
       isAllPortfoliosSelected: false,
-      holdingsData: [],
-      chartData: [],
-      summary: { totalValue: 0, totalCapGain: 0, totalCapGainPercentage: 0, totalRealizedGain: 0, totalDividendIncome: 0 },
+      reports: [],
       user,
     });
   }
@@ -264,7 +264,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ p
     perf.time('transaction.findManyWithAsset', () => withRetry(() => prisma.transaction.findMany({
       where: { portfolioId: { in: selectedPortfolioIds } },
       ...dashboardTransactionSelect,
-      orderBy: { date: 'asc' },
+      orderBy: [{ date: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
     }), 2, 300)),
     perf.time('pendingDividend.count', () => withRetry(() => prisma.pendingDividend.count({
       where: {
@@ -285,9 +285,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ p
       selectionMode: selection.mode,
       selectionCanWrite: selection.canWrite,
       isAllPortfoliosSelected: selection.isAllSelected,
-      holdingsData: [],
-      chartData: [],
-      summary: { totalValue: 0, totalCapGain: 0, totalCapGainPercentage: 0, totalRealizedGain: 0, totalDividendIncome: 0 },
+      reports: [],
       initialPendingDividendCount,
       userDisplayName,
       user,
@@ -301,7 +299,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ p
   const assetsWithLogo = Array.from(
     new Map(transactions.map((transaction) => [transaction.asset.ticker, transaction.asset])).values()
   );
-  const logoMap: Record<string, string | null> = {};
+
 
   // --- 核心改动：不再在此处 await fetchBatchQuotes ---
   // 我们直接使用数据库中缓存的价格进行首屏渲染
@@ -341,43 +339,14 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ p
     console.warn('[Dashboard] Prisma client is missing indexPriceHistory. Run `prisma generate` and restart `next dev`.')
   }
 
-  for (const asset of assetsWithLogo) {
-    logoMap[asset.ticker] = asset.logo;
-  }
-
-  const derivedDashboard = deriveAggregatedPortfolioDashboard(
-    transactions.map((transaction) => ({
-      portfolioId: transaction.portfolioId,
-      date: transaction.date,
-      type: transaction.type as 'BUY' | 'SELL' | 'DIVIDEND',
-      quantity: transaction.quantity,
-      price: transaction.price,
-      fee: transaction.fee,
-      asset: {
-        ticker: transaction.asset.ticker,
-        name: transaction.asset.name,
-        market: transaction.asset.market,
-        logo: transaction.asset.logo,
-        lastPrice: transaction.asset.lastPrice,
-      },
+  const reports = deriveCurrencyReports(
+    transactions.map(({ type, ...transaction }) => ({
+      ...transaction,
+      type: type as 'BUY' | 'SELL' | 'DIVIDEND',
     })),
-    {
-      getCostBasisMethodForPortfolio: (portfolioId) => costBasisByPortfolio.get(portfolioId) ?? 'FIFO',
-    },
+    { getCostBasisMethodForPortfolio: id => costBasisByPortfolio.get(id) ?? 'FIFO' },
   )
-
-  const holdingsData = derivedDashboard.holdings.map((group) => ({
-    market: group.market,
-    holdings: group.holdings.map((holding) => ({
-      ...holding,
-      logo: logoMap[holding.ticker] ?? holding.logo ?? null,
-    })),
-  }))
-
-  const summary = derivedDashboard.summary
-
-  // 6. 将所有算好的数据作为 Props 传递给客户端组件渲染
-  perf.flush(`user=${user.id} tx=${transactions.length} holdings=${holdingsData.reduce((sum, group) => sum + group.holdings.length, 0)} chart=deferred`);
+  perf.flush(`user=${user.id} tx=${transactions.length} currencies=${reports.length} chart=deferred`);
   return renderDashboard({
     portfolioId: primaryPortfolio.id,
     portfolioName: selectionLabel,
@@ -387,9 +356,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ p
     selectionMode: selection.mode,
     selectionCanWrite: selection.canWrite,
     isAllPortfoliosSelected: selection.isAllSelected,
-    holdingsData,
-    chartData: [],
-    summary,
+    reports,
     initialPendingDividendCount,
     userDisplayName,
     user,
