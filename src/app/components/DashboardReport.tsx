@@ -44,12 +44,13 @@ export default function DashboardReport({
   };
 
   const open = positions.filter(p => p.qty > 0);
+  const cached = open.filter(p => p.quoteSource === 'cached').length;
   const missing = open.filter(p => p.price == null).map(p => p.ticker);
   const breakdown = showGains || open.length === 0;
   const rows = breakdown ? positions : open;
   const hasHistory = !guest && open.length > 0;
   const table = (
-    <section className={card + ' overflow-hidden'}>
+    <section className={card + ' self-start overflow-hidden'}>
       <div className="flex flex-wrap gap-3 items-center justify-between p-4 border-b border-border">
         <div className="flex gap-1">
           {open.length > 0 && (
@@ -117,7 +118,12 @@ export default function DashboardReport({
                   </>
                 ) : (
                   <>
-                    <td className={cell + ' hidden sm:table-cell'}>{fmt(p.price)}</td>
+                    <td className={cell + ' hidden sm:table-cell'}>
+                      {fmt(p.price)}
+                      {p.quoteSource === 'cached' && (
+                        <span className="block text-[11px] opacity-70">{t('summary.cacheLabel')}</span>
+                      )}
+                    </td>
                     <td className={cell + ' hidden md:table-cell'}>{p.qty.toLocaleString(locale, { maximumFractionDigits: 8 })}</td>
                     <td className={cell + ' font-semibold'}>{fmt(p.value)}</td>
                     <td className={cell + ' font-semibold'}>{gain(percent ? p.return : p.capGain, percent)}</td>
@@ -185,7 +191,10 @@ export default function DashboardReport({
             <section className={card + ' p-5 sm:p-6 tabular-nums'}>
               <p className={label}>{t('summary.holdingsValue')} · {currency}</p>
               <p className="text-3xl font-bold tracking-tight my-1 break-words">{fmt(summary.totalValue)}</p>
-              <p className={label}>{t('summary.noCash')}</p>
+              <p className={label}>
+                {t('summary.noCash')}
+                {cached > 0 && ' · ' + t('summary.cached', { count: cached })}
+              </p>
               <div className="my-5 border-t border-border pt-5">
                 <p className={label}>{t('summary.totalGain')} · {t('summary.allTrades')}</p>
                 <p className="text-2xl font-bold tracking-tight my-1">{gain(summary.totalGain)}</p>
@@ -206,7 +215,7 @@ export default function DashboardReport({
                   <span>{report.methods.join(' / ')}</span>
                   <span>{t('summary.fees')} {fmt(summary.totalFees)}</span>
                 </div>
-                <p className="opacity-70">{t('summary.method')}</p>
+                <p className="opacity-70">{t('summary.method')}{hasHistory && ' ' + t('summary.range')}</p>
               </div>
             </section>
             {hasHistory ? (

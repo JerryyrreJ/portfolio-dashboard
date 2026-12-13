@@ -300,7 +300,6 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ p
     new Map(transactions.map((transaction) => [transaction.asset.ticker, transaction.asset])).values()
   );
 
-
   // --- 核心改动：不再在此处 await fetchBatchQuotes ---
   // 我们直接使用数据库中缓存的价格进行首屏渲染
   const assetsNeedingHistorySync = assetsWithLogo.filter(

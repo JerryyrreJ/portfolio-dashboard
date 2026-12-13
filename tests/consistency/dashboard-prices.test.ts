@@ -90,3 +90,12 @@ it('suppresses unsupported ledgers instead of mixing units or assuming zero basi
   expect(deriveCurrencyReports([{ ...buy, quantity: NaN }])[0].issues[0].reason).toBe('invalid');
   expect(deriveCurrencyReports([])).toEqual([]);
 });
+
+it('distinguishes cached prices, a returned batch quote and unknown prices', () => {
+  const [report] = deriveCurrencyReports([buy]);
+  expect(report.positions[0].quoteSource).toBe('cached');
+  expect(applyDashboardPrices(report, { AAPL: 101 }).positions[0].quoteSource).toBe('batch');
+  expect(applyDashboardPrices(report, { AAPL: NaN }).positions[0].quoteSource).toBe('cached');
+  const [missing] = deriveCurrencyReports([{ ...buy, asset: { ...buy.asset, lastPrice: null } }]);
+  expect(missing.positions[0].quoteSource).toBeNull();
+});

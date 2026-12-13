@@ -28,6 +28,7 @@ import type { User as SupabaseUser } from '@supabase/supabase-js';
 import type { PortfolioClientRecord } from '@/lib/portfolio-client';
 import { toPortfolioSelectionHref } from '@/lib/portfolio-links';
 import { buildPortfolioSelectionLabel } from '@/lib/portfolio-selection';
+
 interface DashboardClientProps {
   portfolioId: string;
   portfolioName: string;
@@ -137,7 +138,7 @@ export default function DashboardClient({
   const preferred = initialPortfolios?.find(p => p.id === activePortfolioId)?.currency ?? 'USD';
   const source = sources.find(r => r.currency === selectedCurrency)
     ?? sources.find(r => r.currency === preferred) ?? sources[0];
-  const report = useMemo(() => source && !isGuest ? applyDashboardPrices(source, livePrices) : source,
+  const report = useMemo(() => (source && !isGuest ? applyDashboardPrices(source, livePrices) : source),
     [isGuest, source, livePrices]);
   const quoteSymbols = [...new Set(sources.flatMap(r => r.positions.filter(p => p.qty > 0).map(p => p.ticker)))]
     .sort().join(',');
@@ -200,7 +201,10 @@ export default function DashboardClient({
         setLivePrices(livePrices);
 
       } catch (err) {
-        if (!controller.signal.aborted) console.error("Failed to fetch live prices silently:", err);
+        if (!controller.signal.aborted) {
+          setLivePrices({});
+          console.error("Failed to fetch prices:", err);
+        }
       }
     };
 

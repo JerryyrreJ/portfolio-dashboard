@@ -33,6 +33,7 @@ export type Position = {
   dividendIncome: number;
   fees: number;
   price: number | null;
+  quoteSource: 'cached' | 'batch' | null;
   value: number | null;
   capGain: number | null;
   return: number | null;
@@ -154,7 +155,7 @@ function summarize(positions: Position[], issues: ReportIssue[]) {
 export function applyDashboardPrices(report: CurrencyReport, prices: Record<string, number>): CurrencyReport {
   const positions = report.positions.map(p => {
     const price = prices[p.ticker];
-    return p.qty > 0 && hasPrice(price) ? mark({ ...p, price }) : p;
+    return p.qty > 0 && hasPrice(price) ? mark({ ...p, price, quoteSource: 'batch' }) : p;
   });
   return { ...report, positions, summary: summarize(positions, report.issues) };
 }
@@ -237,6 +238,7 @@ function buildReport(
     return mark({
       ...basis, ticker: asset.ticker, name: asset.name, market: asset.market || 'US',
       logo: asset.logo, price: basis.qty > 0 && hasPrice(quote) ? quote : null,
+      quoteSource: basis.qty === 0 || !hasPrice(quote) ? null : hasPrice(live) ? 'batch' : 'cached',
     });
   });
 
