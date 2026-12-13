@@ -628,6 +628,13 @@ export default function TransactionsClient({
             <p className="text-secondary font-medium mt-1 text-[13px] sm:text-[15px]">{t('subtitle', { count: total, portfolioName })}</p>
           </div>
           <div className="flex items-center gap-2 sm:gap-3 w-full sm:w-auto">
+            <Link
+              href={toPortfolioSelectionHref('/transactions/ibkr', effectiveSelectedPortfolioIds)}
+              className="h-9 flex items-center justify-center gap-1.5 px-3 text-[13px] font-bold rounded-xl bg-card border border-border hover:bg-element-hover shadow-sm whitespace-nowrap"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 hidden sm:block" />
+              {locale === 'zh-CN' ? 'IBKR 预检' : 'IBKR preview'}
+            </Link>
             <button 
               onClick={() => {
                 setIsFilterOpen(!isFilterOpen);
