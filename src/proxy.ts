@@ -1,40 +1,49 @@
-import { createServerClient } from '@supabase/ssr'
+import { createServerClient, type SetAllCookies } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
+import { getMfaAuthenticatedUser } from '@/lib/session-auth'
+
+// Decide before rendering the landing page. Never add an auth round trip to
+// /app (which verifies its own user), other public pages, or API requests.
+export const config = { matcher: '/' }
 
 export async function proxy(request: NextRequest) {
-  const response = NextResponse.next({ request })
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return NextResponse.next()
+  }
 
+  // Cookie presence is only a fast path for guests, never proof of sign-in.
+  const hasSessionCookie = request.cookies.getAll().some(
+    ({ name }) => /^sb-.+-auth-token(?:\.\d+)?$/.test(name)
+  )
+  if (!hasSessionCookie) return NextResponse.next()
+
+  // A refresh can rotate or remove multiple cookie chunks. Carry them onto
+  // whichever response we send, including the redirect to the dashboard.
+  const updates: Parameters<SetAllCookies>[0] = []
   const supabase = createServerClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
     {
       cookies: {
-        getAll() {
-          return request.cookies.getAll()
-        },
-        setAll(cookiesToSet) {
-          cookiesToSet.forEach(({ name, value }) =>
-            request.cookies.set(name, value)
-          )
-          cookiesToSet.forEach(({ name, value, options }) =>
-            response.cookies.set(name, value, options)
-          )
+        getAll: () => request.cookies.getAll(),
+        setAll(changes) {
+          for (const change of changes) {
+            request.cookies.set(change.name, change.value)
+            updates.push(change)
+          }
         },
       },
     }
   )
 
-  // IMPORTANT: Do NOT await getUser() here. It blocks every single request
-  // (including images/APIs) and can cause infinite fetch loops in dev
-  // environments. The client will handle session refresh if needed, or Server
-  // Components will do it.
-  void supabase
+  const user = await getMfaAuthenticatedUser(supabase).catch(() => null)
+  const response = user
+    ? NextResponse.redirect(new URL('/app', request.url))
+    : NextResponse.next({ request })
 
+  response.headers.set('Cache-Control', 'private, no-store')
+  for (const { name, value, options } of updates) {
+    response.cookies.set(name, value, options)
+  }
   return response
-}
-
-export const config = {
-  matcher: [
-    '/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
-  ],
 }
