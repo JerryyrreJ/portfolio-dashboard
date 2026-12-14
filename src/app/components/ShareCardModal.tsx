@@ -177,7 +177,7 @@ export default function ShareCardModal({ isOpen, onClose, stockData }: ShareCard
               </div>
               <div className={`flex items-center gap-1 sm:gap-1.5 px-2.5 py-0.5 sm:px-3 sm:py-1 rounded-full text-[11px] sm:text-[13px] font-bold mt-1.5 sm:mt-2 ${profitColor.tailwind.bgLight} ${profitColor.tailwind.textLight}`}>
                 {isProfit ? <ArrowUpRight className="w-3.5 h-3.5 sm:w-4 h-4" /> : <ArrowDownRight className="w-3.5 h-3.5 sm:w-4 h-4" />}
-                {isProfit ? 'Total Gain' : 'Total Loss'}
+                Gain vs buys
               </div>
             </div>
 

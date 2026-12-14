@@ -17,7 +17,7 @@ import CachedAssetLogo from '@/app/components/CachedAssetLogo';
 import Link from 'next/link';
 import { useCurrency } from '@/lib/useCurrency';
 import { usePreferences } from '@/lib/usePreferences';
-import type { PersonalDataState } from '@/lib/stock-personal-data';
+import type { PersonalDataState, PersonalPositionPayload } from '@/lib/stock-personal-data';
 import { toPortfolioSelectionHref } from '@/lib/portfolio-links';
 import { parsePortfolioIdList } from '@/lib/portfolio-selection';
 
@@ -95,6 +95,7 @@ interface StockData {
   totalQty: number;
   currentValue: number;
   costBasis: number;
+  gains?: PersonalPositionPayload['gains'];
   totalReturn: number;
   totalReturnPercent: number;
   totalDividend: number;
@@ -118,6 +119,7 @@ type PersonalPositionState = Pick<
   | 'totalQty'
   | 'currentValue'
   | 'costBasis'
+  | 'gains'
   | 'totalReturn'
   | 'totalReturnPercent'
   | 'totalDividend'
@@ -375,9 +377,7 @@ export default function StockDetailClient({ stockData, userId }: { stockData: St
     totalQty,
     currentValue,
     costBasis,
-    totalReturn,
-    totalReturnPercent,
-    totalDividend,
+    gains,
     avgBuyPrice,
     totalFees,
     transactions,
@@ -386,7 +386,11 @@ export default function StockDetailClient({ stockData, userId }: { stockData: St
   } = personalPosition;
 
   const isUp = priceChange >= 0;
-  const isProfit = totalReturn >= 0;
+  const gain = gains?.total;
+  const isProfit = gain != null && gain >= 0;
+  const gainVsBuys = gain != null && gains && gains.buyCost > 0 ? gain / gains.buyCost * 100 : null;
+  const positionMoney = (amount?: number | null) => !gains || amount == null ? '—' :
+    amount.toLocaleString('en-US', { style: 'currency', currency: gains.currency, minimumFractionDigits: 2 });
   const upColor = isUp ? colors.gain : colors.loss;
 
   const fetchNews = useCallback(async () => {
@@ -568,7 +572,7 @@ export default function StockDetailClient({ stockData, userId }: { stockData: St
             <div className="h-10 w-px bg-element-hover hidden sm:block"></div>
             <div className="flex items-center shrink-0 gap-3">
               <button 
-                onClick={() => setIsShareModalOpen(true)}
+                disabled={gainVsBuys == null} onClick={() => setIsShareModalOpen(true)}
                 className="p-3 sm:p-2.5 bg-element-hover text-secondary rounded-xl hover:bg-gray-200 transition-all flex items-center justify-center shadow-sm"
                 title="Share position"
               >
@@ -650,7 +654,7 @@ export default function StockDetailClient({ stockData, userId }: { stockData: St
                         strokeWidth={1} 
                         strokeOpacity={0.15}
                         label={{ 
-                          value: `AVG ${fmt(avgBuyPrice)}`,
+                          value: `AVG ${positionMoney(avgBuyPrice)}`,
                           fill: '#94a3b8', 
                           fontSize: 9, 
                           fontWeight: 700, 
@@ -777,46 +781,53 @@ export default function StockDetailClient({ stockData, userId }: { stockData: St
               </div>
               <p className="text-[11px] font-bold text-secondary uppercase tracking-widest mb-1">Your Position</p>
               <div className="text-[32px] font-bold tracking-tight mb-5 tabular-nums text-primary">
-                {fmt(currentValue)}
+                {positionMoney(gain == null ? null : currentValue)}
               </div>
               
               <div className="space-y-3">
                 <div className="flex justify-between items-center text-[13px] bg-element/80 p-2.5 rounded-lg border border-border/50">
                   <span className="text-secondary font-semibold">Total Shares</span>
-                  <span className="font-bold text-primary tabular-nums">{totalQty.toLocaleString()}</span>
+                  <span className="font-bold text-primary tabular-nums">{gains ? totalQty.toLocaleString() : '—'}</span>
                 </div>
                 <div className="flex justify-between items-center text-[13px] bg-element/80 p-2.5 rounded-lg border border-border/50">
                   <span className="text-secondary font-semibold">Avg. Cost</span>
-                  <span className="font-bold text-primary tabular-nums">{fmt(avgBuyPrice)}</span>
+                  <span className="font-bold text-primary tabular-nums">{positionMoney(totalQty > 0 ? avgBuyPrice : null)}</span>
                 </div>
                 
-                <div className={`mt-2 p-3 rounded-xl border transition-colors ${
+                {gain == null ? (
+                  <p className="text-secondary text-sm">{personalPosition.personalDataState === 'loading' ? 'Loading…'
+                    : personalPosition.personalDataState === 'unavailable' ? 'Check your trades and currencies.'
+                    : gains ? 'Quote unavailable' : 'No position'}</p>
+                ) : <div className={`mt-2 p-3 rounded-xl border transition-colors ${
                   isProfit 
                     ? `bg-emerald-500/10 border-emerald-500/20` 
                     : `bg-rose-500/10 border-rose-500/20`
                 }`}>
                   <div className="flex justify-between items-center">
                     <span className={`text-[12px] font-bold uppercase tracking-wider ${isProfit ? 'text-emerald-600 dark:text-emerald-500' : 'text-rose-600 dark:text-rose-500'}`}>
-                      Total Return
+                      Total Gain
                     </span>
                     <div className="text-right">
                       <div className={`text-[16px] font-bold tracking-tight tabular-nums ${isProfit ? 'text-emerald-600 dark:text-emerald-500' : 'text-rose-600 dark:text-rose-500'}`}>
-                        {isProfit ? '+' : '-'}{fmt(Math.abs(totalReturn))}
+                        {isProfit ? '+' : ''}{positionMoney(gain)}
                       </div>
                       <div className={`text-[11px] font-bold ${isProfit ? 'text-emerald-600/80 dark:text-emerald-400/80' : 'text-rose-600/80 dark:text-rose-400/80'}`}>
-                        {isProfit ? '+' : ''}{totalReturnPercent.toFixed(2)}%
+                        {gainVsBuys != null && `Gain vs buys: ${isProfit ? '+' : ''}${gainVsBuys.toFixed(2)}%`}
                       </div>
                     </div>
                   </div>
-                </div>              </div>
+                </div>}
+              </div>
             </div>
 
             {/* Secondary Stats */}
             <div className="bg-card rounded-2xl border border-border shadow-sm p-6 space-y-4">
               <h4 className="text-[11px] font-bold text-secondary uppercase tracking-widest">Investment Details</h4>
-              <StatRow label="Cost Basis" value={fmt(costBasis)} />
-              <StatRow label="Brokerage" value={fmt(totalFees)} />
-              <StatRow label="Dividends" value={totalDividend > 0 ? `+${fmt(totalDividend)}` : '--'} highlight={totalDividend > 0 ? 'green' : undefined} />
+              <StatRow label="Cost Basis" value={positionMoney(costBasis)} />
+              <StatRow label="Brokerage" value={positionMoney(totalFees)} />
+              <StatRow label="Realized" value={positionMoney(gains?.realized)} />
+              <StatRow label="Unrealized" value={positionMoney(gains?.unrealized)} />
+              <StatRow label="Net dividends" value={positionMoney(gains?.netDividend)} />
               {metrics && <StatRow label="Dividend Yield" value={`${metrics.dividendYield.toFixed(2)}%`} />}
             </div>
 
@@ -856,10 +867,10 @@ export default function StockDetailClient({ stockData, userId }: { stockData: St
           name,
           currentPrice,
           avgBuyPrice,
-          totalReturn,
-          totalReturnPercent,
+          totalReturn: gain ?? 0,
+          totalReturnPercent: gainVsBuys ?? 0,
           logo: profile?.logo,
-          currencySymbol: symbol,
+          currencySymbol: gains ? gains.currency + ' ' : symbol,
           chartData: chartData // Pass the real price history data
         }}
       />

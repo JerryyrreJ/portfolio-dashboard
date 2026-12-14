@@ -1,4 +1,5 @@
 import type { Portfolio, Transaction } from '@prisma/client'
+import { deriveCurrencyReports, parseCostBasisMethod, type AggregationTransaction } from '@/lib/portfolio-aggregation'
 import prisma, { withRetry } from '@/lib/prisma'
 import { parsePortfolioIdList } from '@/lib/portfolio-selection'
 
@@ -20,6 +21,7 @@ export interface PersonalPositionPayload {
   currentValue: number
   costBasis: number
   totalReturn: number
+  gains?: { realized: number; unrealized: number | null; total: number | null; netDividend: number; buyCost: number; currency: string }
   totalReturnPercent: number
   totalDividend: number
   avgBuyPrice: number
@@ -30,14 +32,6 @@ export interface PersonalPositionPayload {
 }
 
 type StockTransaction = Transaction & { portfolio: Portfolio }
-
-type PositionSummary = {
-  totalQty: number
-  totalCost: number
-  totalFees: number
-  totalDividend: number
-  transactions: PositionTransaction[]
-}
 
 export function createEmptyPersonalPosition(
   state: PersonalDataState,
@@ -59,53 +53,24 @@ export function createEmptyPersonalPosition(
   }
 }
 
-export function buildPositionSummary(transactions: StockTransaction[]): PositionSummary {
-  return transactions.reduce<PositionSummary>(
-    (summary, transaction) => {
-      let nextQty = summary.totalQty
-      let nextCost = summary.totalCost
-      let nextDividend = summary.totalDividend
-
-      if (transaction.type === 'BUY') {
-        nextQty += transaction.quantity
-        nextCost += transaction.price * transaction.quantity + transaction.fee
-      } else if (transaction.type === 'SELL') {
-        if (nextQty > 0) {
-          const avgCost = nextCost / nextQty
-          nextCost -= avgCost * transaction.quantity
-        }
-        nextQty -= transaction.quantity
-      } else if (transaction.type === 'DIVIDEND') {
-        nextDividend += transaction.price * transaction.quantity
-      }
-
-      return {
-        totalQty: nextQty,
-        totalCost: nextCost,
-        totalFees: summary.totalFees + transaction.fee,
-        totalDividend: nextDividend,
-        transactions: [
-          ...summary.transactions,
-          {
-            id: transaction.id,
-            date: transaction.date.toISOString(),
-            type: transaction.type,
-            quantity: transaction.quantity,
-            price: transaction.price,
-            fee: transaction.fee,
-            portfolioName: transaction.portfolio.name,
-          },
-        ],
-      }
+// The dashboard and stock detail must release the same lots. Never pool
+// transactions across portfolios before applying each portfolio's method.
+function buildPositionSummary(transactions: StockTransaction[], asset: AggregationTransaction['asset']) {
+  const methods = new Map(transactions.map(tx => [tx.portfolioId, parseCostBasisMethod(tx.portfolio.preferences)]))
+  const reports = deriveCurrencyReports(transactions.map(tx => ({
+    ...tx, type: tx.type as AggregationTransaction['type'], asset,
+  })), { getCostBasisMethodForPortfolio: id => methods.get(id) ?? 'FIFO' })
+  const position = reports[0]?.positions[0]
+  if (reports.length !== 1 || !position || reports[0].currency !== asset.currency) return null
+  return {
+    totalQty: position.qty, totalCost: position.totalCost, totalFees: position.fees,
+    totalDividend: transactions.reduce((sum, tx) => tx.type === 'DIVIDEND' ? sum + tx.price * tx.quantity : sum, 0),
+    gains: {
+      realized: position.realizedGain, unrealized: position.capGain, total: position.totalGain,
+      currency: reports[0].currency, netDividend: position.dividendIncome,
+      buyCost: transactions.reduce((sum, tx) => tx.type === 'BUY' ? sum + tx.quantity * tx.price + tx.fee : sum, 0),
     },
-    {
-      totalQty: 0,
-      totalCost: 0,
-      totalFees: 0,
-      totalDividend: 0,
-      transactions: [],
-    }
-  )
+  }
 }
 
 export async function getDefaultPortfolioContext(userId: string, pid?: string) {
@@ -143,23 +108,30 @@ export async function loadPersonalStockPosition(
             ...(selectedPortfolioIds.length > 0 ? { portfolioId: { in: selectedPortfolioIds } } : {}),
           },
           include: { portfolio: true },
-          orderBy: { date: 'desc' },
+          orderBy: [{ date: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
         },
       },
     })),
     getDefaultPortfolioContext(userId, pid),
   ])
 
-  if (!asset) {
+  if (!asset || !asset.transactions.length) {
     return createEmptyPersonalPosition('empty', defaultPortfolio)
   }
 
-  const chronoTransactions = [...asset.transactions].reverse()
-  const positionSummary = buildPositionSummary(chronoTransactions)
-  const { totalQty, totalCost, totalFees, totalDividend, transactions } = positionSummary
+  const transactions = asset.transactions.map(tx => ({
+    id: tx.id, date: tx.date.toISOString(), type: tx.type, quantity: tx.quantity, price: tx.price,
+    fee: tx.fee, portfolioName: tx.portfolio.name,
+  }))
+  const summary = buildPositionSummary(asset.transactions, {
+    ticker, name: asset.name, currency: asset.currency, lastPrice: currentPrice,
+  })
+  if (!summary) return { ...createEmptyPersonalPosition('unavailable', defaultPortfolio), transactions }
+  const { totalQty, totalCost, totalFees, totalDividend, gains } = summary
   const currentValue = currentPrice * totalQty
   const costBasis = totalCost
   const capitalGain = currentValue - costBasis
+  // Preserve the existing return fields for legacy callers. The UI uses gains instead.
   const totalReturn = capitalGain + totalDividend
   const totalReturnPercent = costBasis > 0 ? (totalReturn / costBasis) * 100 : 0
   const avgBuyPrice = totalQty > 0 ? costBasis / totalQty : 0
@@ -172,7 +144,8 @@ export async function loadPersonalStockPosition(
     : defaultPortfolio
 
   return {
-    personalDataState: transactions.length > 0 ? 'ready' : 'empty',
+    personalDataState: 'ready',
+    gains,
     totalQty,
     currentValue,
     costBasis,
