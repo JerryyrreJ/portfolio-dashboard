@@ -11,6 +11,8 @@
       "guest": "访客"
     },
     "header": {
+      "loading": "加载中…",
+      "localError": "无法读取本地组合，请检查浏览器存储后重新加载。",
       "portfolioFallback": "投资组合",
       "apiLimitReached": "API 已达上限",
       "addTrade": "添加交易",

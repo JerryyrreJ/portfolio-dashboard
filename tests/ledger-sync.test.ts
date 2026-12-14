@@ -1,7 +1,7 @@
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  bootstrapUserLedger, createPortfolio, createTransaction, getNamespaceSnapshot,
+  subscribeToLedgerCommits, bootstrapUserLedger, createPortfolio, createTransaction, getNamespaceSnapshot,
   listPortfolios, pushPendingLedgerChanges, readSyncQueueSize, updatePortfolio,
 } from '@/lib/ledger/db';
 import type { LedgerSyncOperation } from '@/lib/ledger/types';
@@ -152,5 +152,48 @@ describe('first login', () => {
       ? response(remote) : acknowledge(url, init));
     await bootstrapUserLedger('test');
     expect((await listPortfolios(namespace)).map(row => row.id)).toEqual(['local']);
+  });
+});
+
+describe('dashboard queue notifications', () => {
+  it('skips a second pull and never signals a write on an initialized clean account', async () => {
+    const committed = vi.fn();
+    const unsubscribe = subscribeToLedgerCommits(committed);
+    try {
+      fetchMock.mockResolvedValue(response(remote));
+      expect(await bootstrapUserLedger('test')).toBe(true);
+      expect(await bootstrapUserLedger('test')).toBe(true);
+      expect(fetchMock).toHaveBeenCalledExactlyOnceWith('/api/sync/pull', { headers: { 'X-Ledger-User': 'test' } });
+      expect(committed).not.toHaveBeenCalled();
+    } finally { unsubscribe(); }
+  });
+
+  it('notifies once for a multi-batch flush and never for a rejected write', async () => {
+    const committed = vi.fn();
+    const unsubscribe = subscribeToLedgerCommits(committed);
+    try {
+      for (let i = 0; i < 201; i++) await addPortfolio('batched-' + i);
+      fetchMock.mockResolvedValueOnce(response({ appliedOperationIds: [] }, 409));
+      expect(await pushPendingLedgerChanges('test')).toBe(false);
+      expect(committed).not.toHaveBeenCalled();
+      fetchMock.mockImplementation(acknowledge);
+      expect(await bootstrapUserLedger('test')).toBe(true);
+      expect(committed).toHaveBeenCalledExactlyOnceWith('test');
+      expect(await readSyncQueueSize(namespace)).toBe(0);
+      expect(fetchMock.mock.calls.every(([url]) => url === '/api/sync/push')).toBe(true);
+    } finally { unsubscribe(); }
+  });
+
+  it('reports a partial commit once and preserves the unacknowledged operation', async () => {
+    const committed = vi.fn();
+    const unsubscribe = subscribeToLedgerCommits(committed);
+    try {
+      await addPortfolio('accepted');
+      await addPortfolio('retry');
+      fetchMock.mockImplementation((_url, init) => response({ appliedOperationIds: [operations(init)[0].id] }, 409));
+      expect(await pushPendingLedgerChanges('test')).toBe(false);
+      expect(committed).toHaveBeenCalledExactlyOnceWith('test');
+      expect(await readSyncQueueSize(namespace)).toBe(1);
+    } finally { unsubscribe(); }
   });
 });

@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
+import { IDBFactory } from 'fake-indexeddb';
+import { useMissingLogos } from '@/lib/useMissingLogos';
+import { createPortfolio, pushPendingLedgerChanges } from '@/lib/ledger/db';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { act, cleanup, fireEvent, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { deriveCurrencyReports, type AggregationTransaction } from '@/lib/portfolio-aggregation';
 import type { User } from '@supabase/supabase-js';
@@ -112,4 +115,50 @@ it('names missing quotes and rejects a broken ledger rather than hiding it as em
   expect(invalid).toContain('summary.oversoldIssue');
   expect(invalid).not.toContain('empty.title');
   expect(invalid).not.toContain('$100');
+});
+
+it('does not reload a clean report; refreshes only for an acknowledged write by this owner', async () => {
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  const request = vi.fn(async (input: string, options?: RequestInit) => {
+    if (input === '/api/sync/push') {
+      const body = JSON.parse(options?.body as string);
+      return Response.json({ appliedOperationIds: body.operations.map((row: { id: string }) => row.id) });
+    }
+    return Response.json({ currency: 'USD', chartData: [] });
+  });
+  vi.stubGlobal('fetch', request);
+  mock.refresh.mockClear();
+  mock.ledger.mockReturnValue({ ready: true, hasPendingSync: false, portfolios: [], reports: [] });
+  const input = trade('SYNTH');
+  input.asset.logo = 'https://example.invalid/logo.png';
+  const view = render(React.createElement(Dashboard, {
+    ...dashboardProps, user: { id: 'owner' }, reports: deriveCurrencyReports([input]),
+  }));
+  expect(mock.refresh).not.toHaveBeenCalled();
+  expect(request.mock.calls.filter(([url]) => url.startsWith('/api/assets/'))).toHaveLength(0);
+  for (const id of ['other', 'owner']) {
+    await act(async () => {
+      await createPortfolio({ namespace: `user:${id}`, id: 'local', name: 'Synthetic', currency: 'USD' });
+      await pushPendingLedgerChanges(id);
+    });
+    expect(mock.refresh).toHaveBeenCalledTimes(id === 'owner' ? 1 : 0);
+  }
+  await act(async () => { await pushPendingLedgerChanges('owner'); });
+  expect(mock.refresh).toHaveBeenCalledTimes(1);
+  expect(view.container.textContent).toContain('SYNTH');
+});
+
+it('defers missing marks, caps concurrency at two and applies a logo without reloading', async () => {
+  vi.useFakeTimers();
+  const replies: Array<() => void> = [];
+  const request = vi.fn(() => new Promise<Response>(resolve => replies.push(() =>
+    resolve(Response.json({ logo: 'https://example.invalid/demo.png' })))));
+  vi.stubGlobal('fetch', request);
+  const { result } = renderHook(() => useMissingLogos(['A', 'B', 'C', 'A']));
+  expect(request).not.toHaveBeenCalled();
+  await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+  expect(request).toHaveBeenCalledTimes(2);
+  await act(async () => { replies.shift()!(); });
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(result.current.A).toBe('https://example.invalid/demo.png');
 });

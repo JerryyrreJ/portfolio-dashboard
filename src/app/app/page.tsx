@@ -2,8 +2,7 @@ import type React from "react";
 import type { Metadata } from "next";
 import { Prisma } from "@prisma/client";
 import { after } from "next/server";
-import { getLocale, getMessages } from "next-intl/server";
-import DashboardPageShell from './DashboardPageShell'
+import DashboardClient from '@/app/DashboardClient'
 import { get12MonthHistory, getIndexHistory } from '@/lib/twelvedata'
 import { getUserWithOptions } from '@/lib/supabase-server'
 import prisma, { withRetry } from '@/lib/prisma'
@@ -198,11 +197,9 @@ async function runIndexHistorySync(
 }
 
 export default async function Page({ searchParams }: { searchParams: Promise<{ pid?: string; pids?: string }> }) {
-  const [user, rawSearchParams, locale, messages] = await Promise.all([
+  const [user, rawSearchParams] = await Promise.all([
     getUserWithOptions({ retries: 1, delayMs: 150 }),
     searchParams,
-    getLocale(),
-    getMessages(),
   ])
   const searchSelection = rawSearchParams as { pid?: string; pids?: string }
   const pid = searchSelection.pid
@@ -210,8 +207,10 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ p
   const userDisplayName = user
     ? (user.user_metadata?.display_name || user.email?.split('@')[0] || '')
     : ''
-  const renderDashboard = (props: React.ComponentProps<typeof DashboardPageShell>['dashboardProps']) => (
-    <DashboardPageShell locale={locale} messages={messages} dashboardProps={props} />
+  // RootLayout already supplies this locale and catalog. Keep auth metadata
+  // server-side: the ledger needs only the verified owner's ID.
+  const renderDashboard = (props: React.ComponentProps<typeof DashboardClient>) => (
+    <DashboardClient {...props} user={user ? { id: user.id } : null} />
   )
 
   // 未登录：返回空状态，完全不查 DB
@@ -227,7 +226,6 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ p
       selectionCanWrite: true,
       isAllPortfoliosSelected: false,
       reports: [],
-      user,
     });
   }
   // 已登录：查找当前用户所有 Portfolios，没有则自动创建
@@ -288,7 +286,6 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ p
       reports: [],
       initialPendingDividendCount,
       userDisplayName,
-      user,
     })
   }
 
@@ -358,6 +355,5 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ p
     reports,
     initialPendingDividendCount,
     userDisplayName,
-    user,
   });
 }

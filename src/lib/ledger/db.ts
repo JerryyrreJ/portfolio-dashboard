@@ -23,6 +23,13 @@ const LEGACY_MIGRATION_KEY = 'legacy-migration-v1';
 const DEFAULT_GUEST_PORTFOLIO_ID = 'local-portfolio';
 
 const listeners = new Set<() => void>();
+const committedListeners = new Set<(userId: string) => void>();
+
+/** Notify only on acknowledged uploads, never when reading a clean local cache. */
+export function subscribeToLedgerCommits(listener: (userId: string) => void) {
+  committedListeners.add(listener);
+  return () => { committedListeners.delete(listener); };
+}
 
 type MetaRecord = {
   key: string;
@@ -246,7 +253,13 @@ export async function clearQueuedOperations(ids: string[]): Promise<void> {
   await deleteMany(db, SYNC_STORE, ids);
 }
 
-export async function ensureLegacyMigration(): Promise<void> {
+let migration: Promise<void> | undefined;
+export function ensureLegacyMigration(): Promise<void> {
+  migration ??= migrateLegacyLedger().finally(() => { migration = undefined; });
+  return migration;
+}
+
+async function migrateLegacyLedger(): Promise<void> {
   if (typeof window === 'undefined') return;
   const migrated = await getMetaValue(LEGACY_MIGRATION_KEY);
   if (migrated === 'done') return;
@@ -768,14 +781,17 @@ const pendingPushes = new Map<string, Promise<boolean>>();
 export function pushPendingLedgerChanges(userId: string): Promise<boolean> {
   const existing = pendingPushes.get(userId);
   if (existing) return existing;
-  const pending = pushQueuedChanges(userId).catch(() => false).finally(() => {
+  let committed = false;
+  const pending = pushQueuedChanges(userId, () => { committed = true; }).catch(() => false).finally(() => {
     pendingPushes.delete(userId);
+    // One signal per flush, even for multiple batches or a partial acknowledgement.
+    if (committed) committedListeners.forEach(listener => listener(userId));
   });
   pendingPushes.set(userId, pending);
   return pending;
 }
 
-async function pushQueuedChanges(userId: string): Promise<boolean> {
+async function pushQueuedChanges(userId: string, onCommit: () => void): Promise<boolean> {
   const namespace = getNamespaceForUser(userId);
   const operations = await getQueuedOperations(namespace);
   for (let offset = 0; offset < operations.length; offset += 200) {
@@ -791,7 +807,10 @@ async function pushQueuedChanges(userId: string): Promise<boolean> {
     if (!Array.isArray(result?.appliedOperationIds)) return false;
     const acknowledged = new Set<string>(result.appliedOperationIds);
     const committed = batch.filter((operation) => acknowledged.has(operation.id));
-    await acknowledgeOperations(namespace, committed);
+    if (committed.length > 0) {
+      await acknowledgeOperations(namespace, committed);
+      onCommit();
+    }
     if (committed.length !== batch.length) return false;
   }
   return true;
@@ -838,6 +857,11 @@ export function bootstrapUserLedger(userId: string): Promise<boolean> {
 
 async function bootstrapRemoteLedger(userId: string): Promise<boolean> {
   const namespace = getNamespaceForUser(userId);
+  // A full remote snapshot is only imported into an empty namespace. An
+  // initialized account still drains old writes; its UI reads the fresh SSR data.
+  const initialized = (await listPortfolios(namespace)).length > 0;
+  if (initialized || await readSyncQueueSize(namespace) > 0) return pushPendingLedgerChanges(userId);
+
   // A failed pull is not evidence of an empty account. Leave guest data intact
   // and retry on a later bootstrap rather than uploading a duplicate portfolio.
   const remote = await pullRemoteLedger(userId);
@@ -882,8 +906,8 @@ export async function clearNamespace(namespace: LedgerNamespace): Promise<void> 
 }
 
 export async function readSyncQueueSize(namespace: LedgerNamespace) {
-  const queue = await getQueuedOperations(namespace);
-  return queue.length;
+  const db = await openLedgerDb();
+  return runRequest(db.transaction(SYNC_STORE, 'readonly').objectStore(SYNC_STORE).index('namespace').count(namespace));
 }
 
 export async function getNamespaceSnapshot(namespace: LedgerNamespace) {

@@ -11,6 +11,8 @@
       "guest": "Guest"
     },
     "header": {
+      "loading": "Loading…",
+      "localError": "Local portfolio unavailable. Check browser storage and reload.",
       "portfolioFallback": "Portfolio",
       "apiLimitReached": "API Limit Reached",
       "addTrade": "Add Trade",

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { startTransition, useEffect, useRef, useState } from 'react';
+import React, { startTransition, useEffect, useState } from 'react';
 import { format } from 'date-fns';
 import { flushLegacyCloudWrites } from '@/lib/transactions/client';
 import { useLocale, useTranslations } from 'next-intl';
@@ -9,8 +9,7 @@ import { useRouter } from 'next/navigation';
 import {
   Filter, Download, TrendingUp, Search, ChevronRight, Edit2, Trash2, Check, X, User, RefreshCw, FileSpreadsheet, FileText, FileJson
 } from 'lucide-react';
-import jsPDF from 'jspdf';
-import autoTable from 'jspdf-autotable';
+import { useMissingLogos } from '@/lib/useMissingLogos';
 import CachedAssetLogo from '@/app/components/CachedAssetLogo';
 import { useCurrency } from '@/lib/useCurrency';
 import { getCurrencySymbol } from '@/lib/currency';
@@ -176,11 +175,9 @@ export default function TransactionsClient({
   });
   const [transactions, setTransactions] = useState(initialTransactions);
   useEffect(() => { setTransactions(initialTransactions); }, [initialTransactions]);
-  const refreshedProfileLogosForPortfolioRef = useRef<string | null>(null);
   const effectiveSelectedPortfolioIds = selectedPortfolioIds.length > 0
     ? selectedPortfolioIds
     : (portfolioId ? [portfolioId] : []);
-  const selectionKey = effectiveSelectedPortfolioIds.join(',');
   const dashboardHref = portfolioId ? toPortfolioSelectionHref('/app', effectiveSelectedPortfolioIds) : '/app';
   const transactionsBaseHref = portfolioId ? toPortfolioSelectionHref('/transactions', effectiveSelectedPortfolioIds) : '/transactions';
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
@@ -204,40 +201,8 @@ export default function TransactionsClient({
     year: 'numeric',
   });
 
-  useEffect(() => {
-    if (!portfolioId || portfolioId === 'local-portfolio') return;
-    if (refreshedProfileLogosForPortfolioRef.current === selectionKey) return;
-
-    const tickers = [...new Set(transactions.map((transaction) => transaction.asset.ticker).filter(Boolean))];
-    if (tickers.length === 0) return;
-
-    refreshedProfileLogosForPortfolioRef.current = selectionKey;
-    let cancelled = false;
-
-    const refreshVisibleAssetProfiles = async () => {
-      const results = await Promise.allSettled(
-        tickers.map((ticker) => fetch(`/api/assets/${encodeURIComponent(ticker)}/sync?force=profile`, {
-          method: 'POST',
-        }))
-      );
-
-      if (cancelled) return;
-
-      const hasSuccessfulRefresh = results.some(
-        (result) => result.status === 'fulfilled' && result.value.ok
-      );
-
-      if (hasSuccessfulRefresh) {
-        startTransition(() => router.refresh());
-      }
-    };
-
-    void refreshVisibleAssetProfiles();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [portfolioId, router, selectionKey, transactions]);
+  const fetchedLogos = useMissingLogos(isLocalPortfolio ? [] : transactions
+    .map(tx => tx.asset.ticker).filter(ticker => !logoMap[ticker]));
 
   const getTransactionTypeLabel = (type: string) => {
     if (type === 'BUY') return t('types.buy');
@@ -378,6 +343,9 @@ export default function TransactionsClient({
 
           return response.json() as Promise<ExportPayload>;
         })();
+        const [{ default: jsPDF }, { default: autoTable }] = await Promise.all([
+          import('jspdf'), import('jspdf-autotable'),
+        ]);
         const doc = new jsPDF();
         const pageWidth = doc.internal.pageSize.getWidth();
         const generatedAt = new Date();
@@ -787,7 +755,7 @@ export default function TransactionsClient({
                             <div className="w-9 h-9 rounded-full bg-element-hover border border-border flex items-center justify-center overflow-hidden shrink-0 transition-transform group-hover:scale-105">
                               <CachedAssetLogo
                                 ticker={tx.asset.ticker}
-                                logoUrl={logoMap[tx.asset.ticker]}
+                                logoUrl={logoMap[tx.asset.ticker] || fetchedLogos[tx.asset.ticker]}
                                 size={36}
                                 loading="eager"
                               />
@@ -895,7 +863,7 @@ export default function TransactionsClient({
                     <div className="w-12 h-12 rounded-full bg-element-hover border border-border flex items-center justify-center overflow-hidden shrink-0">
                       <CachedAssetLogo
                         ticker={tx.asset.ticker}
-                        logoUrl={logoMap[tx.asset.ticker]}
+                        logoUrl={logoMap[tx.asset.ticker] || fetchedLogos[tx.asset.ticker]}
                         size={48}
                         loading="eager"
                       />

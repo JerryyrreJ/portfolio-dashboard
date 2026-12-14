@@ -7,6 +7,7 @@ import { ChevronRight } from 'lucide-react';
 import type { CurrencyReport } from '@/lib/portfolio-aggregation';
 import type { usePreferences } from '@/lib/usePreferences';
 import DashboardHistory from './DashboardHistory';
+import { useMissingLogos } from '@/lib/useMissingLogos';
 import CachedAssetLogo from './CachedAssetLogo';
 
 type Props = {
@@ -49,6 +50,7 @@ export default function DashboardReport({
   const breakdown = showGains || open.length === 0;
   const rows = breakdown ? positions : open;
   const hasHistory = !guest && open.length > 0;
+  const logos = useMissingLogos(guest ? [] : rows.filter(row => !row.logo).map(row => row.ticker));
   const table = (
     <section className={card + ' self-start overflow-hidden'}>
       <div className="flex flex-wrap gap-3 items-center justify-between p-4 border-b border-border">
@@ -96,9 +98,9 @@ export default function DashboardReport({
             {rows.map(p => (
               <tr key={p.ticker} className="hover:bg-element">
                 <td className="px-4 py-3">
-                  <Link href={`/stock/${encodeURIComponent(p.ticker)}`} className="inline-flex items-center gap-2 group">
+                  <Link prefetch={false} href={`/stock/${encodeURIComponent(p.ticker)}`} className="inline-flex items-center gap-2 group">
                     <span className="hidden sm:grid place-items-center size-8 rounded-full border border-border overflow-hidden">
-                      <CachedAssetLogo ticker={p.ticker} logoUrl={p.logo} size={32} />
+                      <CachedAssetLogo ticker={p.ticker} logoUrl={p.logo || logos[p.ticker]} loading="lazy" size={32} />
                     </span>
                     <span>
                       <strong className="group-hover:underline">{p.ticker}</strong>

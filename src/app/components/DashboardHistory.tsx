@@ -1,10 +1,14 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { useLocale, useTranslations } from 'next-intl';
-import { Area, AreaChart, CartesianGrid, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import React, { useEffect, useState } from 'react';
+import { useTranslations } from 'next-intl';
 import { rebaseChart, type DashboardChartPoint } from '@/lib/dashboard-chart';
 import type { CurrencyReport } from '@/lib/portfolio-aggregation';
+
+// Start the chart library in parallel with history, only for a priced
+// cloud portfolio. Never block guest holdings or the surrounding report.
+const loadPlot = () => import('./DashboardPlot');
+const DashboardPlot = React.lazy(loadPlot);
 
 type Benchmark = 'SPY' | 'QQQ';
 const ranges = ['1M', '3M', '6M', '1Y', 'All'] as const;
@@ -33,7 +37,6 @@ export default function DashboardHistory({
   gain: string;
   loss: string;
 }) {
-  const locale = useLocale();
   const t = useTranslations('dashboard.chart');
   const [range, setRange] = useState<Range>('All');
   const [returns, setReturns] = useState(false);
@@ -60,6 +63,7 @@ export default function DashboardHistory({
       }
     }
     void load();
+    void loadPlot().catch(() => {});
     return () => controller.abort();
   }, [source, currency, portfolioIds]);
 
@@ -70,8 +74,6 @@ export default function DashboardHistory({
   const enough = data.length > 1;
   const color = returns ? (last?.Return < 0 ? loss : gain) : '#4172da';
   const percent = (n: number) => `${n > 0 ? '+' : ''}${n.toFixed(2)}%`;
-  const shortDate = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', timeZone: 'UTC' });
-  const ticks = new Intl.NumberFormat(locale, { maximumSignificantDigits: 4, notation: 'compact' });
   const showBenchmark = returns && currency === 'USD';
 
   return (
@@ -102,32 +104,9 @@ export default function DashboardHistory({
       )}
       <div className="grow min-h-[215px] relative">
         {enough ? (
-          <div className="absolute inset-0">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={data} margin={{ top: 8, bottom: 0, left: 5, right: 0 }}>
-                <defs>
-                  <linearGradient id="historyColor" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor={color} stopOpacity={0.18} />
-                    <stop offset="100%" stopColor={color} stopOpacity={0} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid vertical={false} stroke="var(--border-subtle)" strokeDasharray="4 4" />
-                <XAxis dataKey="date" axisLine={false} tickLine={false} minTickGap={36}
-                  tick={{ fontSize: 11 }} tickFormatter={value => shortDate.format(new Date(value))} />
-                <YAxis orientation="right" axisLine={false} tickLine={false} tick={{ fontSize: 11 }} width={60}
-                  domain={['auto', 'auto']} tickFormatter={n => returns ? n.toFixed(1) + '%' : ticks.format(n)} />
-                <Tooltip contentStyle={{ backgroundColor: 'var(--bg-card)', borderRadius: 10, fontSize: 12 }}
-                  formatter={(v, name) => [returns ? percent(Number(v)) : fmt(Number(v)),
-                    name === 'Return' ? t('priceReturn') : name === 'Total' ? t('value') : name]} />
-                <Area dataKey={returns ? 'Return' : 'Total'} type="linear" strokeWidth={2}
-                  stroke={color} fill="url(#historyColor)" isAnimationActive={false} />
-                {showBenchmark && benchmark && last[benchmark] != null && (
-                  <Line type="linear" dataKey={benchmark} stroke="var(--text-secondary)" strokeDasharray="4 3"
-                    dot={false} isAnimationActive={false} />
-                )}
-              </AreaChart>
-            </ResponsiveContainer>
-          </div>
+          <React.Suspense fallback={<p role="status" className="absolute inset-0 grid place-items-center text-sm opacity-70">{t('loading')}</p>}>
+            <DashboardPlot data={data} returns={returns} benchmark={showBenchmark ? benchmark : null} color={color} fmt={fmt} />
+          </React.Suspense>
         ) : (
           <p role="status" className="absolute inset-0 grid place-items-center text-sm opacity-70">
             {loading ? t('loading') : result.data == null ? t('error') : t('notEnough')}

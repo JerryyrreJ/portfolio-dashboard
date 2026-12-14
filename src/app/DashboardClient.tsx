@@ -15,10 +15,10 @@ import {
   Bell
 } from 'lucide-react';
 import { applyDashboardPrices, type CurrencyReport } from '@/lib/portfolio-aggregation';
-import AddTransactionModal from './components/AddTransactionModal';
+import { subscribeToLedgerCommits } from '@/lib/ledger/db';
 import GlobalSearch from './components/GlobalSearch';
 import PortfolioSwitcher from './components/PortfolioSwitcher';
-import DividendConfirmationModal from './components/DividendConfirmationModal';
+
 import DashboardReport from './components/DashboardReport';
 import Link from 'next/link';
 import PendingNavLink from './components/PendingNavLink';
@@ -28,6 +28,9 @@ import type { User as SupabaseUser } from '@supabase/supabase-js';
 import type { PortfolioClientRecord } from '@/lib/portfolio-client';
 import { toPortfolioSelectionHref } from '@/lib/portfolio-links';
 import { buildPortfolioSelectionLabel } from '@/lib/portfolio-selection';
+
+const AddTransactionModal = React.lazy(() => import('./components/AddTransactionModal'));
+const DividendConfirmationModal = React.lazy(() => import('./components/DividendConfirmationModal'));
 
 interface DashboardClientProps {
   portfolioId: string;
@@ -41,7 +44,7 @@ interface DashboardClientProps {
   reports: CurrencyReport[];
   initialPendingDividendCount?: number;
   userDisplayName?: string;
-  user?: SupabaseUser | null;
+  user?: Pick<SupabaseUser, 'id'> | null;
 }
 
 export default function DashboardClient({
@@ -143,44 +146,16 @@ export default function DashboardClient({
   const quoteSymbols = [...new Set(sources.flatMap(r => r.positions.filter(p => p.qty > 0).map(p => p.ticker)))]
     .sort().join(',');
 
-  // Existing queued writes still drain during migration. Refresh the cloud view
-  // when that queue settles, without ever displaying the stale local snapshot.
+  // Server reports are already fresh. Only repeat that work after this
+  // account's offline writes actually commit, not on every IndexedDB read.
+  const manualRefresh = useRef(false);
+  const userId = user?.id;
   useEffect(() => {
-    if (!isGuest && ledger.ready && !ledger.hasPendingSync) router.refresh();
-  }, [isGuest, ledger.ready, ledger.hasPendingSync, router]);
-  const refreshedProfileLogosForPortfolioRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (!activePortfolioId || isLocalPortfolio || !quoteSymbols) return;
-    const key = activePortfolioId + ':' + quoteSymbols;
-    if (refreshedProfileLogosForPortfolioRef.current === key) return;
-    const tickers = quoteSymbols.split(',');
-    refreshedProfileLogosForPortfolioRef.current = key;
-    let cancelled = false;
-
-    const refreshVisibleAssetProfiles = async () => {
-      const results = await Promise.allSettled(
-        tickers.map((ticker) => fetch(`/api/assets/${encodeURIComponent(ticker)}/sync?force=profile`, {
-          method: 'POST',
-        }))
-      );
-
-      if (cancelled) return;
-
-      const hasSuccessfulRefresh = results.some(
-        (result) => result.status === 'fulfilled' && result.value.ok
-      );
-
-      if (hasSuccessfulRefresh) {
-        router.refresh();
-      }
-    };
-
-    void refreshVisibleAssetProfiles();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [activePortfolioId, quoteSymbols, isLocalPortfolio, router]);
+    if (!userId) return;
+    return subscribeToLedgerCommits(owner => {
+      if (owner === userId && !manualRefresh.current) router.refresh();
+    });
+  }, [userId, router]);
 
   // A price update must never trigger another quote fetch.
   const quotePortfolioKey = effectiveSelectedPortfolioIds.join(',');
@@ -210,7 +185,7 @@ export default function DashboardClient({
 
     const timer = window.setTimeout(() => {
       void fetchLivePrices();
-    }, 400);
+    }, 50);
 
     return () => {
       window.clearTimeout(timer);
@@ -286,11 +261,13 @@ export default function DashboardClient({
 
   const handleRefresh = async () => {
     setIsRefreshing(true);
+    manualRefresh.current = true;
     try {
       setRefreshId(id => id + 1);
       await ledger.syncNow();
       if (!isGuest) router.refresh();
     } finally {
+      manualRefresh.current = false;
       setIsRefreshing(false);
     }
   };
@@ -463,7 +440,11 @@ export default function DashboardClient({
           </div>
         ) }
 
-        {!report ? (
+        {isGuest && (!ledger.ready || ledger.unavailable) ? (
+          <p role="status" className="rounded-2xl border border-border p-8 text-center text-sm text-secondary">
+            {t(ledger.unavailable ? 'header.localError' : 'header.loading')}
+          </p>
+        ) : !report ? (
           /* 空状态面板 */
           <div className="flex flex-col items-center justify-center py-20 bg-card rounded-2xl border border-border shadow-sm relative w-full my-4">
             <div className="w-16 h-16 bg-element rounded-full flex items-center justify-center mb-6">
@@ -490,29 +471,31 @@ export default function DashboardClient({
         )}
       </main>
 
-      <AddTransactionModal
-        isOpen={isModalOpen}
-        onClose={() => setIsModalOpen(false)}
-        portfolioName={activePortfolioName}
-        portfolioId={activePortfolioId}
-        storage={isGuest ? 'local' : 'cloud'}
-        userId={user?.id}
-      />
+      <React.Suspense fallback={<div role="status" className="fixed inset-0 z-50 grid place-items-center bg-page/80">{t('header.loading')}</div>}>
+        {isModalOpen && <AddTransactionModal
+          isOpen={isModalOpen}
+          onClose={() => setIsModalOpen(false)}
+          portfolioName={activePortfolioName}
+          portfolioId={activePortfolioId}
+          storage={isGuest ? 'local' : 'cloud'}
+          userId={user?.id}
+        />}
 
-      {!isLocalPortfolio && (
-        <DividendConfirmationModal
-          isOpen={isDividendModalOpen}
-          onClose={() => setIsDividendModalOpen(false)}
-          portfolioIds={effectiveSelectedPortfolioIds}
-          onConfirmed={(nextPendingCount) => {
-            setPendingDividendCountOverride({
-              portfolioId: pendingDividendKey,
-              count: nextPendingCount,
-            });
-            void router.refresh();
-          }}
-        />
-      )}
+        {!isLocalPortfolio && isDividendModalOpen && (
+          <DividendConfirmationModal
+            isOpen={isDividendModalOpen}
+            onClose={() => setIsDividendModalOpen(false)}
+            portfolioIds={effectiveSelectedPortfolioIds}
+            onConfirmed={(nextPendingCount) => {
+              setPendingDividendCountOverride({
+                portfolioId: pendingDividendKey,
+                count: nextPendingCount,
+              });
+              void router.refresh();
+            }}
+          />
+        )}
+      </React.Suspense>
     </div>
   );
 }

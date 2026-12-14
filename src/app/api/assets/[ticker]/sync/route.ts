@@ -20,6 +20,7 @@ export async function POST(
     const { ticker } = await params;
     const decodedTicker = decodeURIComponent(ticker).toUpperCase();
     const forceMode = request.nextUrl.searchParams.get('force');
+    const logoOnly = forceMode === 'logo';
     const forceProfileSync = forceMode === '1' || forceMode === 'true' || forceMode === 'profile';
 
     // Reset rate limit trackers for this request
@@ -34,6 +35,9 @@ export async function POST(
       return NextResponse.json({ error: 'Asset not found' }, { status: 404 });
     }
 
+    // Dashboard and transaction rows only need a missing logo. Do not
+    // fetch quotes, history or financial statements on this path.
+    if (logoOnly && asset.logo) return NextResponse.json({ success: true, ticker: decodedTicker, logo: asset.logo });
     const now = new Date();
     const oneHourAgo = new Date(now.getTime() - 60 * 60 * 1000);
     const twentyFourHoursAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000);
@@ -46,7 +50,7 @@ export async function POST(
     const currentTime = new Date();
 
     // 1. Quote: Twelve Data first, Finnhub as fallback
-    if (needsQuoteSync) {
+    if (!logoOnly && needsQuoteSync) {
       const tdQuote = await getTDQuote(decodedTicker);
       if (tdQuote && tdQuote.price > 0) {
         updateData.lastPrice = tdQuote.price;
@@ -110,7 +114,7 @@ export async function POST(
     }
 
     // 3. Financials (Finnhub only)
-    if (needsQuoteSync || needsProfileSync) {
+    if (!logoOnly && (needsQuoteSync || needsProfileSync)) {
       const fr = await getBasicFinancials(decodedTicker);
       if (fr?.metric) {
         const m = fr.metric;
@@ -128,7 +132,7 @@ export async function POST(
     // 4. History (Twelve Data) - 先准备好要插入的行，到事务里再执行
     let historyUpserted = 0;
     let historyRows: Prisma.Sql[] = [];
-    if (needsHistorySync) {
+    if (!logoOnly && needsHistorySync) {
       const hv = await get12MonthHistory(decodedTicker);
       const sanitizedRows = hv.filter(
         (p) => /^\d{4}-\d{2}-\d{2}$/.test(p.date) && Number.isFinite(p.price)
@@ -172,6 +176,7 @@ export async function POST(
       ticker: decodedTicker,
       updatedAt: currentTime.toISOString(),
       historyUpserted,
+      ...(logoOnly && { logo: updateData.logo ?? null }),
     });
 
     if (isFinnhubRateLimited() || isTwelveDataRateLimited()) {

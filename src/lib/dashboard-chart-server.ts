@@ -37,14 +37,25 @@ export async function getDashboardChartData(
   const oneYearAgo = new Date();
   oneYearAgo.setFullYear(oneYearAgo.getFullYear() - 1);
 
-  const priceRows = await perf.time('assetPriceHistory.findMany', () => withRetry(() => prisma.assetPriceHistory.findMany({
-    where: {
-      ticker: { in: tickers },
-      date: { gte: oneYearAgo },
-    },
-    orderBy: { date: 'asc' },
-    select: { ticker: true, date: true, close: true },
-  }), 2, 300));
+  const indexPriceHistory = getIndexPriceHistoryDelegate();
+  // Both tables have the same one-year lower bound. Start them together,
+  // then preserve the exact first priced day as the benchmark cutoff.
+  const [priceRows, indexRows] = await Promise.all([
+    perf.time('assetPriceHistory.findMany', () => withRetry(() => prisma.assetPriceHistory.findMany({
+      where: { ticker: { in: tickers }, date: { gte: oneYearAgo } },
+      orderBy: { date: 'asc' },
+      select: { ticker: true, date: true, close: true },
+    }), 2, 300)),
+    indexPriceHistory ? perf.time('indexPriceHistory.findMany', () => withRetry(() => indexPriceHistory.findMany({
+      where: { ticker: { in: ['SPY', 'QQQ'] }, date: { gte: oneYearAgo } },
+      orderBy: { date: 'asc' },
+      select: { ticker: true, date: true, close: true },
+    }), 2, 300)).catch(error => {
+      if (!isIndexPriceHistoryUnavailable(error)) throw error;
+      console.warn('[Dashboard Chart] Skipping benchmark series because IndexPriceHistory is not available yet.');
+      return [];
+    }) : [],
+  ]);
 
   const priceHistories: Record<string, { date: string; price: number }[]> = {};
   for (const row of priceRows) {
@@ -53,37 +64,13 @@ export async function getDashboardChartData(
     priceHistories[row.ticker].push({ date, price: row.close });
   }
 
-  const allDateLabels = Array.from(
-    new Set(Object.values(priceHistories).flatMap((history) => history.map((point) => point.date))),
-  ).sort();
-
   const indexPriceHistories: Record<string, { date: string; price: number }[]> = {};
-  const indexPriceHistory = getIndexPriceHistoryDelegate();
-  const firstChartDate = allDateLabels[0];
-
-  if (firstChartDate && indexPriceHistory) {
-    try {
-      const indexRows = await perf.time('indexPriceHistory.findMany', () => withRetry(() => indexPriceHistory.findMany({
-        where: {
-          ticker: { in: ['SPY', 'QQQ'] },
-          date: { gte: new Date(firstChartDate) },
-        },
-        orderBy: { date: 'asc' },
-        select: { ticker: true, date: true, close: true },
-      }), 2, 300));
-
-      for (const row of indexRows) {
-        const date = row.date.toISOString().split('T')[0];
-        if (!indexPriceHistories[row.ticker]) indexPriceHistories[row.ticker] = [];
-        indexPriceHistories[row.ticker].push({ date, price: row.close });
-      }
-    } catch (error) {
-      if (isIndexPriceHistoryUnavailable(error)) {
-        console.warn('[Dashboard Chart] Skipping benchmark series because IndexPriceHistory is not available yet.');
-      } else {
-        throw error;
-      }
-    }
+  const firstChartDate = priceRows[0]?.date;
+  for (const row of indexRows) {
+    if (!firstChartDate || row.date < firstChartDate) continue;
+    const date = row.date.toISOString().split('T')[0];
+    if (!indexPriceHistories[row.ticker]) indexPriceHistories[row.ticker] = [];
+    indexPriceHistories[row.ticker].push({ date, price: row.close });
   }
 
   const chartData = buildDashboardChartData({ transactions, priceHistories, indexPriceHistories });

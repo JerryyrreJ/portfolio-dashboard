@@ -36,6 +36,7 @@ type LedgerState = {
   portfolios: LedgerPortfolioRecord[];
   transactions: LedgerTransactionRecord[];
   hasPendingSync: boolean;
+  unavailable?: boolean;
 };
 
 const EMPTY_STATE: LedgerState = {
@@ -46,7 +47,10 @@ const EMPTY_STATE: LedgerState = {
   hasPendingSync: false,
 };
 
-async function loadState(namespace: LedgerNamespace): Promise<LedgerState> {
+async function loadState(namespace: LedgerNamespace, statusOnly: boolean): Promise<LedgerState> {
+  if (statusOnly && namespace !== 'guest') {
+    return { ...EMPTY_STATE, namespace, ready: true, hasPendingSync: await readSyncQueueSize(namespace) > 0 };
+  }
   const { portfolios, transactions } = await getNamespaceSnapshot(namespace);
   const hasPendingSync = namespace === 'guest' ? false : (await readSyncQueueSize(namespace)) > 0;
   return {
@@ -58,7 +62,7 @@ async function loadState(namespace: LedgerNamespace): Promise<LedgerState> {
   };
 }
 
-export function useLedger(user: User | null) {
+export function useLedger(user: Pick<User, 'id'> | null, statusOnly = false) {
   const userId = user?.id;
   const namespace = getNamespaceForUser(userId);
   const [state, setState] = useState<LedgerState>(EMPTY_STATE);
@@ -67,39 +71,35 @@ export function useLedger(user: User | null) {
     let cancelled = false;
 
     const refresh = async () => {
-      const nextState = await loadState(namespace);
+      const nextState = await loadState(namespace, statusOnly);
       if (!cancelled) setState(nextState);
     };
 
-    void refresh();
-    const unsubscribe = subscribeLedger(() => {
-      void refresh();
-    });
+    const load = () => {
+      void refresh().catch(() => {
+        if (!cancelled) setState({ ...EMPTY_STATE, namespace, ready: true, unavailable: true });
+      });
+    };
+    load();
+    const unsubscribe = subscribeLedger(load);
 
     return () => {
       cancelled = true;
       unsubscribe();
     };
-  }, [namespace]);
+  }, [namespace, statusOnly]);
 
   useEffect(() => {
     let cancelled = false;
 
+    // Guest snapshots already run migration. Avoid a second full read on entry.
+    if (!userId) return;
     const bootstrap = async () => {
       try {
         await ensureLegacyMigration();
-
-        if (!userId) {
-          if (!cancelled) {
-            const nextState = await loadState(namespace);
-            setState(nextState);
-          }
-          return;
-        }
-
         await bootstrapUserLedger(userId);
         if (!cancelled) {
-          const nextState = await loadState(namespace);
+          const nextState = await loadState(namespace, statusOnly);
           setState(nextState);
         }
       } catch {
@@ -112,7 +112,7 @@ export function useLedger(user: User | null) {
     return () => {
       cancelled = true;
     };
-  }, [namespace, userId]);
+  }, [namespace, userId, statusOnly]);
 
   useEffect(() => {
     if (!userId) return undefined;
@@ -150,21 +150,21 @@ export function useLedger(user: User | null) {
     syncNow: async () => {
       if (!userId) return false;
       const success = await pushPendingLedgerChanges(userId);
-      const nextState = await loadState(namespace);
+      const nextState = await loadState(namespace, statusOnly);
       setState(nextState);
       return success;
     },
     resetUserNamespace: () => userId ? clearNamespace(namespace) : Promise.resolve(),
-  }), [namespace, userId]);
+  }), [namespace, userId, statusOnly]);
 
   return {
-    ...state,
+    ...(state.namespace === namespace ? state : EMPTY_STATE),
     ...actions,
   };
 }
 
-export function usePortfolioLedger(user: User | null, portfolioId?: string, selectedPortfolioIds?: string[]) {
-  const ledger = useLedger(user);
+export function usePortfolioLedger(user: Pick<User, 'id'> | null, portfolioId?: string, selectedPortfolioIds?: string[], statusOnly = false) {
+  const ledger = useLedger(user, statusOnly);
   const resolvedSelection = useMemo(
     () => (selectedPortfolioIds && selectedPortfolioIds.length > 0
       ? selectedPortfolioIds
@@ -196,13 +196,14 @@ export function usePortfolioLedger(user: User | null, portfolioId?: string, sele
 }
 
 export function usePortfolioDashboard(
-  user: User | null,
+  user: Pick<User, 'id'> | null,
   portfolioId: string | undefined,
   livePrices: Record<string, number>,
   costBasisMethod: 'FIFO' | 'AVCO' = 'FIFO',
   selectedPortfolioIds?: string[],
 ) {
-  const ledger = usePortfolioLedger(user, portfolioId, selectedPortfolioIds);
+  // A cloud dashboard renders the server report, never a second local copy.
+  const ledger = usePortfolioLedger(user, portfolioId, selectedPortfolioIds, !!user?.id);
   const derived = useMemo(
     () => derivePortfolioDashboard(ledger.transactions, livePrices, costBasisMethod),
     [costBasisMethod, ledger.transactions, livePrices],
@@ -214,7 +215,7 @@ export function usePortfolioDashboard(
   };
 }
 
-export async function resolveActivePortfolioId(user: User | null) {
+export async function resolveActivePortfolioId(user: Pick<User, 'id'> | null) {
   const namespace = getNamespaceForUser(user?.id);
   return getDefaultActivePortfolioId(namespace);
 }
