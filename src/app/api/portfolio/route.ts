@@ -3,6 +3,7 @@ import { getUser } from '@/lib/supabase-server';
 
 import { createServerProfiler } from '@/lib/perf';
 import prisma from '@/lib/prisma';
+import { parseCostBasisMethod } from '@/lib/portfolio-aggregation';
 
 // GET /api/portfolio — 返回用户所有 portfolios
 export async function GET() {
@@ -55,7 +56,14 @@ export async function PATCH(request: NextRequest) {
 
     const id = request.nextUrl.searchParams.get('id');
     const body = await request.json();
-    const { name, currency, preferences } = body;
+    const { name, currency, costBasisMethod, appearanceOnly } = body;
+    let { preferences } = body;
+    const basisChange = costBasisMethod !== undefined;
+    if (basisChange && (!id || !['FIFO', 'AVCO'].includes(costBasisMethod)
+      || !['FIFO', 'AVCO'].includes(body.expectedMethod)
+      || preferences !== undefined || name !== undefined || currency !== undefined || appearanceOnly)) {
+      return NextResponse.json({ error: 'Invalid cost basis change' }, { status: 400 });
+    }
 
     // 如果没有传 id，fallback 到旧行为（取第一个）
     const existing = id
@@ -69,8 +77,39 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ error: 'Portfolio not found' }, { status: 404 });
     }
 
+    // Preserve legacy PATCH semantics for existing clients. New UI writes change
+    // only the requested fields; a tab's cached preferences are not authoritative.
+    if (basisChange || appearanceOnly === true) {
+      if (basisChange && parseCostBasisMethod(existing.preferences) !== body.expectedMethod) {
+        return NextResponse.json({ error: 'Cost basis changed. Refresh preview.' }, { status: 409 });
+      }
+      let stored;
+      try {
+        stored = existing.preferences ? JSON.parse(existing.preferences) : {};
+      } catch {
+        return NextResponse.json({ error: 'Invalid saved preferences' }, { status: 409 });
+      }
+      if (!stored || typeof stored !== 'object' || Array.isArray(stored)) {
+        return NextResponse.json({ error: 'Invalid saved preferences' }, { status: 409 });
+      }
+      if (basisChange) {
+        preferences = { ...stored, costBasisMethod };
+      } else {
+        const { theme, chartType, colorScheme } = preferences ?? {};
+        preferences = {
+          ...stored,
+          ...(theme !== undefined && { theme }),
+          ...(chartType !== undefined && { chartType }),
+          ...(colorScheme !== undefined && { colorScheme }),
+        };
+      }
+    }
+
     const updatedPortfolio = await perf.time('portfolio.update', () => prisma.portfolio.update({
-      where: { id: existing.id },
+      where: {
+        id: existing.id,
+        ...((basisChange || appearanceOnly === true) && { userId: user.id, preferences: existing.preferences }),
+      },
       data: {
         ...(name !== undefined && { name }),
         ...(currency !== undefined && { currency }),
@@ -82,6 +121,9 @@ export async function PATCH(request: NextRequest) {
     perf.flush(`user=${user.id} portfolio=${updatedPortfolio.id}`);
     return NextResponse.json({ portfolio: updatedPortfolio });
   } catch (error) {
+    if ((error as { code?: string })?.code === 'P2025') {
+      return NextResponse.json({ error: 'Portfolio changed. Refresh preview.' }, { status: 409 });
+    }
     console.error('Failed to update portfolio:', error);
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }

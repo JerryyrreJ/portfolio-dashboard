@@ -276,7 +276,31 @@
       "taxAccounting": "税务与会计",
       "costBasisMethod": "成本计算方式",
       "costBasisFifoDesc": "先进先出",
-      "costBasisAvcoDesc": "平均成本"
+      "costBasisAvcoDesc": "平均成本",
+      "basis": {
+        "portfolio": "选择组合",
+        "choice": "选择成本计算方式",
+        "FIFO": "先进先出",
+        "AVCO": "平均成本",
+        "summary": "累计盈亏预览",
+        "metric": "项目",
+        "current": "当前",
+        "basis": "剩余成本",
+        "realized": "已实现盈亏",
+        "unrealized": "未实现盈亏",
+        "gain": "总收益",
+        "apply": "应用 {method}",
+        "saving": "正在保存…",
+        "loading": "正在计算预览…",
+        "empty": "暂无交易。保存后，此组合的新交易将按所选方式核算。",
+        "invalid": "存在币种冲突或交易记录不完整，无法准确比较。",
+        "noPrice": "部分持仓缺少报价。未能计算的金额以短横线显示。",
+        "explain": "按相同的缓存报价比较。切换只重新计算本组合的成本与盈亏分配，不修改交易或总收益。",
+        "loadError": "预览加载失败。",
+        "saveError": "设置未保存，请刷新预览后重试。",
+        "retry": "刷新预览",
+        "saved": "已将此组合的成本计算方式设为 {method}。"
+      }
     },
     "account": {
       "title": "账户与安全",

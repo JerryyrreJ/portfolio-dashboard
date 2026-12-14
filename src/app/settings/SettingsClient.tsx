@@ -3,6 +3,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useTransition } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import CostBasisEditor from '@/app/components/settings/CostBasisEditor';
+import { parseCostBasisMethod, type CostBasisMethod } from '@/lib/portfolio-aggregation';
+import { parsePortfolioIdList } from '@/lib/portfolio-selection';
 import { usePreferences } from '@/lib/usePreferences';
 import { useTheme } from 'next-themes';
 import Link from 'next/link';
@@ -299,7 +302,7 @@ export default function SettingsClient({ initialUser, initialPortfolios }: Setti
   });
 
   const supabase = createClient();
-  const { prefs, updatePreference } = usePreferences({ initialPortfolios });
+  const { prefs, updatePreference } = usePreferences({ initialPortfolios, cloudSync: !!user });
   const { theme, setTheme } = useTheme();
   const [mounted, setMounted] = useState(false);
 
@@ -754,6 +757,38 @@ export default function SettingsClient({ initialUser, initialPortfolios }: Setti
   }, [supabase.auth, user?.id]);
 
   const isLoggedIn = !!user;
+  const [basisSelection, setBasisSelection] = useState('');
+  const [basisSaving, setBasisSaving] = useState(false);
+  const requestedBasisId = basisSelection || currentPortfolioId || parsePortfolioIdList(searchParams.get('pids'))[0];
+  const basisPortfolio = allPortfolios.find(p => p.id === requestedBasisId) ?? allPortfolios[0];
+  const displayedMethod = isLoggedIn ? parseCostBasisMethod(basisPortfolio?.preferences) : prefs.costBasisMethod;
+
+  const applyCostBasis = async (method: CostBasisMethod, previous: CostBasisMethod) => {
+    setBasisSaving(true);
+    try {
+      if (user) {
+        if (!basisPortfolio) throw new Error('No portfolio');
+        const response = await fetch('/api/portfolio?id=' + encodeURIComponent(basisPortfolio.id), {
+          method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ costBasisMethod: method, expectedMethod: previous }),
+        });
+        if (!response.ok) throw new Error('Save failed');
+        const { portfolio } = await response.json() as PortfolioMutationResponse;
+        if (portfolio?.id !== basisPortfolio.id || parseCostBasisMethod(portfolio.preferences) !== method) {
+          throw new Error('Unexpected save response');
+        }
+        invalidatePortfolioListCache();
+        setAllPortfolios(items => items.map(item => item.id === portfolio.id ? portfolio : item));
+        router.refresh();
+      } else {
+        updatePreference('costBasisMethod', method);
+      }
+      setOpenPreferencesEditor(null);
+      showNotification('success', tNotifications('settingsSavedTitle'), tPreferences('basis.saved', { method }));
+    } finally {
+      setBasisSaving(false);
+    }
+  };
 
   // Refs for smooth scrolling and intersection observation
   const accountRef = useRef<HTMLDivElement>(null);
@@ -1633,11 +1668,14 @@ export default function SettingsClient({ initialUser, initialPortfolios }: Setti
                       <div>
                         <div className="text-[14px] font-bold text-primary leading-tight">{tPreferences('costBasisMethod')}</div>
                         <div className="text-[13px] text-secondary font-medium mt-0.5">
-                          {getCostBasisLabel(prefs.costBasisMethod)}
+                          {isLoggedIn && basisPortfolio && <span className="inline-block align-bottom max-w-28 truncate">{basisPortfolio.name}</span>}
+                          {isLoggedIn && basisPortfolio ? ' · ' : ''}{getCostBasisLabel(displayedMethod)}
                         </div>
                       </div>
                     </div>
                     <button
+                      disabled={basisSaving || (isLoggedIn && !basisPortfolio)}
+                      aria-expanded={openPreferencesEditor === 'costBasis'}
                       onClick={() => setOpenPreferencesEditor((current) => current === 'costBasis' ? null : 'costBasis')}
                       className={`text-[12px] md:text-[13px] font-bold px-3 py-1.5 rounded-lg transition-colors shadow-sm active:scale-95 border ${
                         openPreferencesEditor === 'costBasis'
@@ -1648,35 +1686,17 @@ export default function SettingsClient({ initialUser, initialPortfolios }: Setti
                       {openPreferencesEditor === 'costBasis' ? t('actions.cancel') : t('actions.change')}
                     </button>
                   </div>
-                  {/* Expandable Cost Basis Drawer */}
-                  <div className={`grid transition-all duration-300 ease-in-out ${openPreferencesEditor === 'costBasis' ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'}`}>
-                    <div className="overflow-hidden">
-                      <div className="p-4 md:p-5 bg-card border-t border-border/60 flex gap-2">
-                        {([
-                          { id: 'FIFO', label: 'FIFO', desc: tPreferences('costBasisFifoDesc') },
-                          { id: 'AVCO', label: 'AVCO', desc: tPreferences('costBasisAvcoDesc') },
-                        ] as const).map((method) => (
-                          <button
-                            key={method.id}
-                            onClick={() => {
-                              updatePreference('costBasisMethod', method.id);
-                              setOpenPreferencesEditor(null);
-                            }}
-                            className={`flex-1 flex flex-col items-start px-4 py-3 rounded-xl transition-all active:scale-[0.98] border ${
-                              prefs.costBasisMethod === method.id
-                                ? 'bg-primary border-primary text-on-primary shadow-sm'
-                                : 'bg-element border-border text-primary hover:border-border hover:bg-element-hover'
-                            }`}
-                          >
-                            <span className="text-[13px] font-bold">{method.label}</span>
-                            <span className={`text-[11px] font-medium mt-0.5 ${prefs.costBasisMethod === method.id ? 'text-secondary' : 'text-secondary'}`}>
-                              {method.desc}
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
+                  {openPreferencesEditor === 'costBasis' && (!isLoggedIn || basisPortfolio) && (
+                    <CostBasisEditor
+                      key={user ? user.id + ':' + basisPortfolio.id : 'guest'}
+                      portfolios={allPortfolios}
+                      portfolioId={basisPortfolio?.id ?? ''}
+                      localMethod={isLoggedIn ? null : prefs.costBasisMethod}
+                      onSelect={setBasisSelection}
+                      saving={basisSaving}
+                      onApply={applyCostBasis}
+                    />
+                  )}
                 </div>
               </div>
             </div>

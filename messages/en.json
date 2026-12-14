@@ -276,7 +276,31 @@
       "taxAccounting": "Tax & Accounting",
       "costBasisMethod": "Cost Basis Method",
       "costBasisFifoDesc": "First In, First Out",
-      "costBasisAvcoDesc": "Average Cost"
+      "costBasisAvcoDesc": "Average Cost",
+      "basis": {
+        "portfolio": "Portfolio",
+        "choice": "Choose a cost basis method",
+        "FIFO": "First in, first out",
+        "AVCO": "Average cost",
+        "summary": "All-time preview",
+        "metric": "Metric",
+        "current": "Current",
+        "basis": "Remaining cost",
+        "realized": "Realized",
+        "unrealized": "Unrealized",
+        "gain": "Total gain",
+        "apply": "Apply {method}",
+        "saving": "Saving…",
+        "loading": "Calculating preview…",
+        "empty": "No trades yet. This method will apply to future trades in this portfolio.",
+        "invalid": "Check for incomplete trades or mismatched currencies before comparing.",
+        "noPrice": "Some prices are missing. Unavailable amounts appear as dashes.",
+        "explain": "Both methods use the same cached prices. Switching reallocates gains in this portfolio without changing trades or total gain.",
+        "loadError": "Preview unavailable.",
+        "saveError": "Not saved. Refresh the preview and try again.",
+        "retry": "Refresh preview",
+        "saved": "This portfolio now uses {method}."
+      }
     },
     "account": {
       "title": "Account & Security",

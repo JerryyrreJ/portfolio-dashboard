@@ -122,8 +122,11 @@ export function usePreferences(options?: UsePreferencesOptions) {
           const cloudPrefs = cloudPrefsRaw
             ? normalizePreferences(JSON.parse(cloudPrefsRaw))
             : DEFAULT_PREFERENCES;
-          setPrefs(cloudPrefs);
-          localStorage.setItem(LOCAL_KEY, JSON.stringify(cloudPrefs));
+          // The global preference cache is also the guest ledger's fallback.
+          // Never let a cloud portfolio change the guest's accounting method.
+          const appearance = { ...cloudPrefs, costBasisMethod: loadLocal().costBasisMethod };
+          setPrefs(appearance);
+          localStorage.setItem(LOCAL_KEY, JSON.stringify(appearance));
           if (cloudUpdatedAt) localStorage.setItem(SETTINGS_UPDATED_AT_KEY, cloudUpdatedAt);
         } else if (localMs > cloudMs) {
           // 本地更新，上传云端
@@ -131,7 +134,7 @@ export function usePreferences(options?: UsePreferencesOptions) {
           fetch(`/api/portfolio${idParam}`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ preferences: localPrefs }),
+            body: JSON.stringify({ preferences: localPrefs, appearanceOnly: true }),
           })
             .then(() => invalidatePortfolioListCache())
             .catch(() => {});
@@ -188,7 +191,7 @@ export function usePreferences(options?: UsePreferencesOptions) {
     fetch(`/api/portfolio${idParam}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ preferences: updated }),
+      body: JSON.stringify({ preferences: updated, appearanceOnly: true }),
     })
       .then(() => invalidatePortfolioListCache())
       .catch(() => {});
