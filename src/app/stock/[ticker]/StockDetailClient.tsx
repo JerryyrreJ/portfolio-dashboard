@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
+import { useTranslations } from 'next-intl';
 import {
   XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
   AreaChart, Area, ReferenceLine,
@@ -256,6 +257,7 @@ const CustomXAxisTick = ({ x, y, payload, visibleTicksCount, index }: CustomXAxi
 // ─── Main Component ───────────────────────────────────────────────────────────
 
 export default function StockDetailClient({ stockData, userId }: { stockData: StockData; userId?: string }) {
+  const dashboard = useTranslations('dashboard');
   const router = useRouter();
   const { fmt, symbol, convert } = useCurrency();
   const { colors } = usePreferences();
@@ -480,8 +482,8 @@ export default function StockDetailClient({ stockData, userId }: { stockData: St
             <span>Folio</span>
           </Link>
           <nav className="hidden md:flex space-x-7 text-[14px] font-semibold text-secondary">
-            <Link href={appHref} className="hover:text-primary transition-colors py-[16px]">Investments</Link>
-            <Link href={transactionsHref} className="hover:text-primary transition-colors py-[16px]">Transactions</Link>
+            <Link href={appHref} className="hover:text-primary transition-colors py-[16px]">{dashboard('nav.investments')}</Link>
+            <Link href={transactionsHref} className="hover:text-primary transition-colors py-[16px]">{dashboard('nav.transactions')}</Link>
           </nav>
         </div>
         <div className="flex items-center space-x-5">
@@ -493,7 +495,7 @@ export default function StockDetailClient({ stockData, userId }: { stockData: St
             <button 
               onClick={() => setShowMobileSearch(true)}
               className="sm:hidden w-7 h-7 rounded-full bg-element-hover border border-border flex items-center justify-center text-secondary active:bg-gray-200 transition-colors shadow-sm"
-              title="Search"
+              title={dashboard('header.search')}
             >
               <Search className="w-3.5 h-3.5" />
             </button>
@@ -516,7 +518,7 @@ export default function StockDetailClient({ stockData, userId }: { stockData: St
                   <div className="w-7 h-7 rounded-full bg-element-hover border border-border flex items-center justify-center text-secondary group-hover:bg-gray-200 transition-colors shadow-sm shrink-0">
                     <User className="w-3.5 h-3.5" />
                   </div>
-                  <span className="text-[13px] font-bold text-secondary group-hover:text-primary transition-colors hidden sm:block">Guest</span>
+                  <span className="text-[13px] font-bold text-secondary group-hover:text-primary transition-colors hidden sm:block">{dashboard('account.guest')}</span>
                 </>
               )}
             </Link>          </div>

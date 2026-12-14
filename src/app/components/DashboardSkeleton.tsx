@@ -1,5 +1,5 @@
 import React from 'react';
-import { History as HistoryIcon, Search, TrendingUp, User } from 'lucide-react';
+import LoadingHeader from '@/app/components/LoadingHeader';
 
 function Block({ className }: { className: string }) {
   return <div className={`bg-border rounded ${className}`} />;
@@ -8,42 +8,7 @@ function Block({ className }: { className: string }) {
 export default function DashboardSkeleton() {
   return (
     <div className="min-h-screen bg-page text-primary font-sans antialiased">
-      <header className="bg-card/70 backdrop-blur-xl border-b border-border px-6 h-[56px] flex items-center justify-between sticky top-0 z-50">
-        <div className="flex items-center space-x-8">
-          <div className="flex items-center space-x-2 text-primary font-bold text-[17px] tracking-tight opacity-60">
-            <div className="bg-primary text-on-primary p-1 rounded-md">
-              <TrendingUp className="w-4 h-4" />
-            </div>
-            <span>Folio</span>
-          </div>
-          <nav className="hidden md:flex space-x-7 text-[14px] font-semibold text-secondary">
-            <div className="text-primary border-b-2 border-primary py-[16px]">Investments</div>
-            <div className="py-[16px]">Transactions</div>
-          </nav>
-        </div>
-        <div className="flex items-center space-x-5">
-          <div className="hidden sm:block">
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 absolute left-3 top-[10px] text-secondary" />
-              <div className="bg-element-hover rounded-lg h-8 w-44" />
-            </div>
-          </div>
-          <div className="flex items-center space-x-2.5">
-            <div className="sm:hidden w-7 h-7 rounded-full bg-element-hover border border-border flex items-center justify-center text-secondary shadow-sm">
-              <Search className="w-3.5 h-3.5" />
-            </div>
-            <div className="md:hidden w-7 h-7 rounded-full bg-element-hover border border-border flex items-center justify-center text-secondary shadow-sm">
-              <HistoryIcon className="w-3.5 h-3.5" />
-            </div>
-            <div className="flex items-center space-x-2.5">
-              <div className="w-7 h-7 rounded-full bg-element-hover border border-border flex items-center justify-center text-secondary shadow-sm shrink-0">
-                <User className="w-3.5 h-3.5" />
-              </div>
-              <span className="text-[13px] font-bold text-secondary hidden sm:block">Guest</span>
-            </div>
-          </div>
-        </div>
-      </header>
+      <LoadingHeader active="investments" />
 
       <main className="flex-1 max-w-[1400px] w-full mx-auto px-6 py-6 animate-pulse">
         <div className="flex justify-between items-center mb-6 gap-4">
