@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 
+import { issuerLogo } from '@/lib/issuer-logo';
 import prisma, { withRetry } from '@/lib/prisma';
 
 interface RouteContext {
@@ -49,7 +50,8 @@ export async function GET(
 ) {
   const { ticker } = await params;
   const decodedTicker = decodeURIComponent(ticker).toUpperCase();
-  const storedLogoUrl = await resolveLogoUrl(decodedTicker);
+  // Use an allowlisted source, never a client-supplied URL or query string.
+  const storedLogoUrl = issuerLogo(decodedTicker)?.url ?? await resolveLogoUrl(decodedTicker);
 
   if (!isSafeHttpsUrl(storedLogoUrl)) {
     return new NextResponse('Logo not found', {

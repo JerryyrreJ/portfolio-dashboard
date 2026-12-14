@@ -1,6 +1,7 @@
 'use client';
 
-import React, { memo, useMemo, useState } from 'react';
+import React, { memo, useState } from 'react';
+import { issuerLogo } from '@/lib/issuer-logo';
 
 type CachedAssetLogoProps = {
   ticker: string;
@@ -35,12 +36,18 @@ const CachedAssetLogo = memo(function CachedAssetLogo({
   const [failedTicker, setFailedTicker] = useState<string | null>(null);
   const hasError = failedTicker === ticker;
 
-  const proxiedSrc = useMemo(
-    () => (ticker && logoUrl && !hasError ? buildProxyImageUrl(ticker, logoUrl) : null),
-    [hasError, logoUrl, ticker]
-  );
+  const issuer = issuerLogo(ticker);
+  const source = issuer?.url ?? logoUrl;
 
-  if (!proxiedSrc) {
+  if (!ticker || !source || hasError) {
+    if (issuer) {
+      return (
+        <span className="flex h-full w-full items-center justify-center bg-white font-bold tracking-tight text-black"
+          style={{ fontSize: Math.max(8, Math.round(size * 0.23)) }}>
+          {issuer.name}
+        </span>
+      );
+    }
     return (
       <span
         className={fallbackClassName ?? 'font-bold'}
@@ -54,11 +61,13 @@ const CachedAssetLogo = memo(function CachedAssetLogo({
   return (
     // eslint-disable-next-line @next/next/no-img-element
     <img
-      src={proxiedSrc}
-      alt={alt ?? ticker}
+      src={buildProxyImageUrl(ticker, source)}
+      alt={alt ?? (issuer ? `${ticker} · ${issuer.name}` : ticker)}
+      title={issuer?.name}
       width={size}
       height={size}
       className={className ?? 'w-full h-full object-cover'}
+      style={issuer ? { padding: '18%', backgroundColor: 'white', objectFit: 'contain' } : undefined}
       loading={loading}
       decoding="async"
       draggable={false}

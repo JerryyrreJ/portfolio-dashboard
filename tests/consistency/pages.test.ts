@@ -162,3 +162,15 @@ it('defers missing marks, caps concurrency at two and applies a logo without rel
   expect(request).toHaveBeenCalledTimes(3);
   expect(result.current.A).toBe('https://example.invalid/demo.png');
 });
+
+it('renders the IBKR preview action only when enabled by the server', () => {
+  const props = { transactions: [], total: 0, totalPages: 0, currentPage: 1, limit: 20,
+    portfolioId: 'p', portfolioName: 'Cloud', selectedPortfolioIds: ['p', 'q'], initialPortfolios: [],
+    logoMap: {}, buyCount: 0, sellCount: 0, totalVolume: 0 };
+  const html = (enabled?: boolean) => renderToStaticMarkup(
+    React.createElement(Transactions, { ...props, ibkrPreviewEnabled: enabled })
+  );
+  expect(html()).not.toContain('/transactions/ibkr');
+  expect(html(false)).not.toContain('IBKR');
+  expect(html(true)).toContain('/transactions/ibkr?pids=p%2Cq');
+});

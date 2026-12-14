@@ -1,12 +1,13 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { issuerLogo } from '@/lib/issuer-logo';
 
 // Existing images always win. Only fill missing marks after the report
 // has settled. A logo response must never invalidate holdings or history.
 export function useMissingLogos(tickers: string[]) {
   const [logos, setLogos] = useState<Record<string, string>>({});
-  const key = JSON.stringify([...new Set(tickers)].filter(Boolean).sort());
+  const key = JSON.stringify([...new Set(tickers)].filter(ticker => ticker && !issuerLogo(ticker)).sort());
   useEffect(() => {
     const pending: string[] = JSON.parse(key);
     if (!pending.length) return;

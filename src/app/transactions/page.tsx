@@ -3,6 +3,7 @@ import { createServerProfiler } from '@/lib/perf';
 import type { PortfolioClientRecord } from '@/lib/portfolio-client';
 import { getUserWithOptions } from '@/lib/supabase-server';
 import prisma, { withRetry } from '@/lib/prisma';
+import { isIbkrPreviewEnabled } from '@/lib/transactions/ibkr/enabled';
 import TransactionsClient from './TransactionsClient';
 import {
   buildPortfolioSelectionLabel,
@@ -182,6 +183,7 @@ export default async function TransactionsPage(props: {
   perf.flush(`loggedIn=${isLoggedIn} rows=${transactions.length} page=${currentPage}`);
   return (
     <TransactionsClient
+      ibkrPreviewEnabled={isIbkrPreviewEnabled()}
       transactions={transactions}
       total={total}
       totalPages={totalPages}

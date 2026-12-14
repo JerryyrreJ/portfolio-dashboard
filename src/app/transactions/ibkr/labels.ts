@@ -33,7 +33,8 @@ export function labels(locale: string) {
   };
   return {
     errors, issues,
-    title: zh ? 'IBKR 成交预检' : 'IBKR trade preview',
+    title: zh ? '预览 IBKR 交易' : 'Preview IBKR trades',
+    back: zh ? '返回交易记录' : 'Back to transactions',
     local: zh ? '仅在本机处理' : 'Local only',
     price: zh ? '单价' : 'Price',
     intro: zh ? '核对成交、费用和重复记录。文件不会上传，也不会写入投资组合。'
